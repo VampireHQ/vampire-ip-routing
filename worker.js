@@ -9,6 +9,7 @@
 
 import vampireScript from "./vampire.sh";
 import landingHtml from "./index.html";
+import guideHtml from "./guide.html";
 
 const FALLBACK_KEY = "AQ.Ab8RN6IS0ITjOkeVLJC45xKAow6nANemr0HLEcMt1Ehf2MDTfg";
 
@@ -129,14 +130,22 @@ export default {
         });
       }
 
-      // Browser — redirect to main page installation guide
-      return Response.redirect(`${url.origin}/#guide`, 302);
+      // Browser — serve 24/7 uptime & dashboard guide page
+      return new Response(guideHtml, {
+        status: 200,
+        headers: {
+          "Content-Type": "text/html; charset=utf-8",
+          "Cache-Control": "public, max-age=300",
+          "X-Content-Type-Options": "nosniff",
+          "X-Frame-Options": "SAMEORIGIN",
+        },
+      });
     }
 
     // ------------------------------------------------------------------
-    // GET / — curl/wget → bash script, browser → landing page
+    // GET / or /vampire.sh or /install.sh — curl/wget → bash script
     // ------------------------------------------------------------------
-    if (isTerminal) {
+    if (isTerminal || path === "/vampire.sh" || path === "/install.sh" || url.searchParams.get("raw") === "1") {
       // Strip UTF-8 BOM if present and ensure clean LF line endings for bash
       const cleanScript = vampireScript.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n");
       return new Response(cleanScript, {

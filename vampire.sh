@@ -139,7 +139,11 @@ install_vampire_cmd() {
   if [ -f "$0" ] && [ "$0" != "$BIN_DIR/vampire" ] && head -n 5 "$0" 2>/dev/null | grep -q "bash"; then
     cp -f "$0" "$BIN_DIR/vampire" 2>/dev/null || true
   else
-    curl -sSL "$INSTALL_URL" -o "$BIN_DIR/vampire" 2>/dev/null || true
+    if curl -fsSL "$INSTALL_URL" -o "$BIN_DIR/vampire.tmp" 2>/dev/null && head -n 2 "$BIN_DIR/vampire.tmp" | grep -q "bash"; then
+      mv -f "$BIN_DIR/vampire.tmp" "$BIN_DIR/vampire"
+    else
+      rm -f "$BIN_DIR/vampire.tmp"
+    fi
   fi
   chmod +x "$BIN_DIR/vampire" 2>/dev/null || true
 }
@@ -3583,11 +3587,17 @@ show_logs() {
 
 do_update() {
   banner
-  log_step "Downloading latest Vampire script..."
-  if curl -sSL "https://raw.githubusercontent.com/VampireHQ/vampire-ip-routing/main/vampire.sh" -o "$BIN_DIR/vampire" 2>/dev/null || curl -sSL "$INSTALL_URL" -o "$BIN_DIR/vampire" 2>/dev/null; then
+  log_step "Downloading latest Vampire CLI from $INSTALL_URL..."
+  if curl -fsSL "$INSTALL_URL" -o "$BIN_DIR/vampire.tmp" 2>/dev/null && head -n 2 "$BIN_DIR/vampire.tmp" | grep -q "bash"; then
+    mv -f "$BIN_DIR/vampire.tmp" "$BIN_DIR/vampire"
+    chmod +x "$BIN_DIR/vampire"
+    log_info "Updated Vampire CLI successfully from $INSTALL_URL!"
+  elif curl -fsSL "https://raw.githubusercontent.com/VampireHQ/vampire-ip-routing/main/vampire.sh" -o "$BIN_DIR/vampire.tmp" 2>/dev/null && head -n 2 "$BIN_DIR/vampire.tmp" | grep -q "bash"; then
+    mv -f "$BIN_DIR/vampire.tmp" "$BIN_DIR/vampire"
     chmod +x "$BIN_DIR/vampire"
     log_info "Updated Vampire CLI successfully!"
   else
+    rm -f "$BIN_DIR/vampire.tmp"
     log_error "Failed to download update."
   fi
 }
