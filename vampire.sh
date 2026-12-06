@@ -48,6 +48,7 @@ BANNER
 
 print_reserved_warning() {
   echo -e "${YELLOW}${BOLD}  ⚠️  IMPORTANT — RESERVED SYSTEM PORTS (DO NOT USE FOR APPS/FORWARDING):${NC}"
+  echo -e "     ${RED}${BOLD}* Port 2244${NC}  — In use to run the program"
   echo -e "     ${RED}${BOLD}* Port 7500${NC}  — Reserved for our FRP / Vampire Port Management Dashboard"
   echo -e "     ${RED}${BOLD}* Port 20000${NC} — Reserved to run the IPv4 Routing Tunnel"
 }
@@ -158,6 +159,7 @@ Vampire Custom Port Management & Traffic Dashboard (Port 7500)
 - Live per-port and per-node traffic & bandwidth speed monitoring.
 - Enforces Dedicated IPv4 vs Shared IPv4 node port allocations (including FRP httpPlugin hook).
 - Protects reserved system ports:
+    * 2244  -> In use to run the program
     * 7500  -> Vampire FRP / Port Management Dashboard
     * 20000 -> IPv4 Routing Tunnel Engine
 """
@@ -184,10 +186,11 @@ STATE_FILE = os.path.join(VAMPIRE_DIR, "state.json")
 INTERNAL_KEY_FILE = os.path.join(VAMPIRE_DIR, "internal.key")
 
 RESERVED_PORTS = {
+    2244: "In use to run the program",
     7500: "Reserved for our FRP / Vampire Dashboard",
     20000: "Reserved to run the IPv4 Routing Tunnel",
 }
-INTERNAL_SKIP_PORTS = {7500, 20000, 17400, 17500}
+INTERNAL_SKIP_PORTS = {2244, 7500, 20000, 17400, 17500}
 MAX_DIRECT_EXPAND = 500
 
 STATE_LOCK = threading.RLock()
@@ -226,7 +229,7 @@ def parse_port_ranges(spec, reject_explicit_reserved=True):
         raise ValueError("Port specification cannot be empty.")
 
     if raw in ("all", "0-max", "1-max", "0-65535", "1-65535", "*"):
-        return [(1, 65535)], [7500, 20000], True
+        return [(1, 65535)], sorted(RESERVED_PORTS.keys()), True
 
     ranges = []
     skipped = set()
@@ -238,7 +241,7 @@ def parse_port_ranges(spec, reject_explicit_reserved=True):
             continue
         if part in ("all", "0-max", "1-max", "*"):
             ranges.append((1, 65535))
-            skipped.update([7500, 20000])
+            skipped.update(RESERVED_PORTS.keys())
             is_all = True
             continue
 
@@ -266,7 +269,7 @@ def parse_port_ranges(spec, reject_explicit_reserved=True):
             p = int(part)
             if p == 0:
                 ranges.append((1, 65535))
-                skipped.update([7500, 20000])
+                skipped.update(RESERVED_PORTS.keys())
                 is_all = True
                 continue
             if p < 1 or p > 65535:
@@ -923,16 +926,17 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
 </head>
 <body>
   <div class="wrap">
-    <!-- ALWAYS-VISIBLE WARNING SIGN FOR PORTS 7500 & 20000 -->
+    <!-- ALWAYS-VISIBLE WARNING SIGN FOR PORTS 2244, 7500 & 20000 -->
     <div class="warn-banner">
       <div class="warn-left">
         <div class="warn-icon">⚠️</div>
         <div>
           <div class="warn-title">Reserved Vampire System Ports &mdash; Do NOT Forward or Bind Apps to These Ports</div>
-          <div class="warn-sub">When forwarding single ports or <strong>0&ndash;Max (0&ndash;65535)</strong> ranges on TCP/UDP, these two ports are protected automatically:</div>
+          <div class="warn-sub">When forwarding single ports or <strong>0&ndash;Max (0&ndash;65535)</strong> ranges on TCP/UDP, these three ports are protected automatically:</div>
         </div>
       </div>
       <div class="warn-pills">
+        <span class="warn-pill">🚫 Port 2244 &mdash; In Use to Run the Program</span>
         <span class="warn-pill">🚫 Port 7500 &mdash; Vampire FRP / Dashboard</span>
         <span class="warn-pill">🚫 Port 20000 &mdash; IPv4 Routing Tunnel</span>
       </div>
@@ -1041,13 +1045,13 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
         <div class="card">
           <div class="card-header">
             <div class="card-title">➕ Add TCP / UDP Port Forward (Single, Range, or 0&ndash;Max)</div>
-            <span style="font-size:0.8rem; color:var(--muted);">Zero-downtime hot-reload (ports 7500 &amp; 20000 auto-protected)</span>
+            <span style="font-size:0.8rem; color:var(--muted);">Zero-downtime hot-reload (ports 2244, 7500 &amp; 20000 auto-protected)</span>
           </div>
 
           <div class="quick-bar">
             <div>
               <strong style="color:#fff; font-size:0.94rem;">🚀 Quick 0&ndash;Max Port Forwarding (0&ndash;65535)</strong>
-              <div style="font-size:0.82rem; color:var(--muted);">Forward all allowed ports on TCP, UDP, or Both in 1 click (excludes reserved 7500 &amp; 20000).</div>
+              <div style="font-size:0.82rem; color:var(--muted);">Forward all allowed ports on TCP, UDP, or Both in 1 click (excludes reserved 2244, 7500 &amp; 20000).</div>
             </div>
             <div class="quick-actions">
               <button class="btn btn-green btn-sm" onclick="quickZeroMax('both')">Forward 0&ndash;Max (TCP + UDP)</button>
@@ -1274,6 +1278,11 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       if (!v) { warn.className = 'alert-msg'; return; }
       const parts = v.split(',').map(x => x.trim());
       for (const p of parts) {
+        if (p === '2244') {
+          warn.textContent = '⚠️ Port 2244 cannot be used — it is in use to run the program!';
+          warn.className = 'alert-msg alert-err';
+          return;
+        }
         if (p === '7500') {
           warn.textContent = '⚠️ Port 7500 cannot be used — it is reserved for our FRP / Vampire Dashboard!';
           warn.className = 'alert-msg alert-err';
@@ -1286,7 +1295,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
         }
       }
       if (v === '0-65535' || v.toLowerCase() === '0-max' || v.toLowerCase() === 'all') {
-        warn.textContent = '✓ 0–Max All-Ports selected: Ports 7500 (FRP/Dashboard) and 20000 (IPv4 Tunnel) will be automatically protected.';
+        warn.textContent = '✓ 0–Max All-Ports selected: Ports 2244 (Program), 7500 (FRP/Dashboard), and 20000 (IPv4 Tunnel) will be automatically protected.';
         warn.className = 'alert-msg alert-ok';
         return;
       }
@@ -1557,7 +1566,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
             local_ip: '127.0.0.1'
           })
         });
-        showMsg(res.message || '0–Max port forwarding activated! (Ports 7500 & 20000 protected)', false);
+        showMsg(res.message || '0–Max port forwarding activated! (Ports 2244, 7500 & 20000 protected)', false);
         await refreshDashboard();
       } catch (err) {
         showMsg(err.message, true);
@@ -1603,7 +1612,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     }
 
     async function promptAssignPorts(nodeId, currentPorts) {
-      const next = prompt('Enter assigned TCP/UDP ports or ranges for ' + nodeId + ' (do NOT use 7500 or 20000):', currentPorts);
+      const next = prompt('Enter assigned TCP/UDP ports or ranges for ' + nodeId + ' (do NOT use 2244, 7500, or 20000):', currentPorts);
       if (next === null) return;
       try {
         await api('/api/nodes/assign', { method: 'POST', body: JSON.stringify({ node_id: nodeId, assigned_ports: next }) });
@@ -2261,7 +2270,7 @@ def run_cli(args):
         print(f"  Gateway IP:     {gw.get('public_ip')}   |   Dashboard: http://{gw.get('public_ip')}:7500")
         print(f"  IPv4 Mode:      {gw.get('mode', 'dedicated').upper()} IPv4")
         print(f"  Admin Login:    {gw.get('admin_user') or 'configured'}")
-        print(f"  Reserved Ports: 7500 (FRP/Dashboard) & 20000 (IPv4 Tunnel) -- DO NOT USE")
+        print(f"  Reserved Ports: 2244 (Program), 7500 (FRP/Dashboard) & 20000 (IPv4 Tunnel) -- DO NOT USE")
         print("-" * 80)
         print(f"  {'NODE ID':<18} {'NAME':<18} {'STATUS':<10} {'ASSIGNED PORTS':<22} {'TRAFFIC IN/OUT'}")
         print("-" * 80)
@@ -2383,7 +2392,7 @@ def run_server():
     t.start()
 
     srv = ThreadedHTTPServer((bind_addr, port), DashboardHandler)
-    print(f"[Vampire Dashboard] Listening on http://{bind_addr}:{port} (Reserved ports: 7500, 20000)")
+    print(f"[Vampire Dashboard] Listening on http://{bind_addr}:{port} (Reserved ports: 2244, 7500, 20000)")
     srv.serve_forever()
 
 
@@ -2403,7 +2412,7 @@ deploy_node_agent() {
 Vampire Node Sync Agent
 =======================
 Synchronizes a Vampire Node with the Gateway Vampire Dashboard (:7500):
-- Reports active local TCP & UDP listening sockets (excluding reserved 7500 & 20000).
+- Reports active local TCP & UDP listening sockets (excluding reserved 2244, 7500 & 20000).
 - Pulls assigned ports & Dashboard port forwarding rules (single, range, 0-Max 0-65535).
 - Hot-reloads `frpc` via local admin API (127.0.0.1:17400) with zero tunnel drops.
 """
@@ -2424,7 +2433,7 @@ VAMPIRE_DIR = os.environ.get("VAMPIRE_DIR", "/etc/vampire")
 NODE_ENV_FILE = os.path.join(VAMPIRE_DIR, "node.env")
 FRPC_TOML = os.path.join(VAMPIRE_DIR, "frpc.toml")
 FRPC_BIN = os.environ.get("FRPC_BIN", "/usr/local/bin/frpc")
-SKIP_PORTS = {7500, 20000, 17400, 17500}
+SKIP_PORTS = {2244, 7500, 20000, 17400, 17500}
 
 
 def load_env(path):
@@ -2484,7 +2493,7 @@ def build_frpc_toml(gateway_ip, sync_data, node_token, local_pass):
 
     lines = [
         "# Auto-generated by Vampire Node Agent — Managed via Vampire Dashboard (:7500)",
-        "# WARNING: Do NOT forward Port 7500 (FRP/Dashboard) or Port 20000 (IPv4 Tunnel)",
+        "# WARNING: Do NOT forward Port 2244 (In use to run the program), Port 7500 (FRP/Dashboard) or Port 20000 (IPv4 Tunnel)",
         f'serverAddr = "{gateway_ip}"',
         f"serverPort = {srv_port}",
         f'user = "{node_id}"',
@@ -3093,7 +3102,7 @@ gateway_admin_cli() {
       2)
         local nname="" nports=""
         tty_read "  Enter new Node Name (e.g. Client-MC-1): " nname
-        tty_read "  Enter Ports/Ranges to assign (e.g. 25565,30000-30050 — NOT 7500 or 20000): " nports
+        tty_read "  Enter Ports/Ranges to assign (e.g. 25565,30000-30050 — NOT 2244, 7500 or 20000): " nports
         python3 "$VAMPIRE_DIR/dashboard/vampire_dashboard.py" cli create-node "${nname:-Node}" "$nports" || true
         tty_read "  Press Enter to continue..." _pause
         ;;
@@ -3108,7 +3117,7 @@ gateway_admin_cli() {
         local nid="" rports="" rproto=""
         tty_read "  Enter Target Node ID [default: primary]: " nid
         nid="${nid:-primary}"
-        tty_read "  Enter Port / Range / 0-65535 (do NOT use 7500 or 20000): " rports
+        tty_read "  Enter Port / Range / 0-65535 (do NOT use 2244, 7500 or 20000): " rports
         tty_read "  Enter Protocol [tcp / udp / both | default: both]: " rproto
         python3 "$VAMPIRE_DIR/dashboard/vampire_dashboard.py" cli add-rule "$nid" "$rports" "${rproto:-both}" || true
         tty_read "  Press Enter to continue..." _pause
@@ -3368,6 +3377,10 @@ add_port() {
     exit 1
   fi
 
+  if [ "$port" = "2244" ]; then
+    log_error "⚠️ WARNING: Port 2244 CANNOT be used — it is in use to run the program!"
+    exit 1
+  fi
   if [ "$port" = "7500" ]; then
     log_error "⚠️ WARNING: Port 7500 CANNOT be used — it is reserved for our FRP / Vampire Dashboard!"
     exit 1
@@ -3460,6 +3473,7 @@ code{background:rgba(168,85,247,0.18);color:#c084fc;padding:3px 8px;border-radiu
 </div>
 <div class="warn">
 <strong>⚠️ Reserved System Ports — Do NOT Use:</strong><br>
+&bull; <strong>Port 2244</strong> — In use to run the program<br>
 &bull; <strong>Port 7500</strong> — Reserved for our FRP / Vampire Dashboard<br>
 &bull; <strong>Port 20000</strong> — Reserved to run the IPv4 Tunnel
 </div>
@@ -3581,7 +3595,7 @@ do_update() {
 # ==============================================================================
 # GEMINI AI ASSISTANT
 # ==============================================================================
-GEMINI_SYSTEM_PROMPT="You are Vampire AI, the official technical support bot for VampireHosting (vampirenodes.in). Vampire v3.0 features a Custom Multi-Feature Vampire Dashboard on port 7500 (custom username/password chosen on gateway install), Dedicated IPv4 vs Shared IPv4 node allocation managed via 'sudo vampire admin' or the web dashboard (:7500), TCP & UDP port forwarding including 0-Max (0-65535) all-ports with live per-port traffic & speed monitoring, and a Success Verification Page on port 8080 (leaving ports 80 & 443 free). Always warn users NEVER to forward or bind apps to port 7500 (reserved for Vampire FRP/Dashboard) or port 20000 (reserved to run the IPv4 tunnel)."
+GEMINI_SYSTEM_PROMPT="You are Vampire AI, the official technical support bot for VampireHosting (vampirenodes.in). Vampire v3.0 features a Custom Multi-Feature Vampire Dashboard on port 7500 (custom username/password chosen on gateway install), Dedicated IPv4 vs Shared IPv4 node allocation managed via 'sudo vampire admin' or the web dashboard (:7500), TCP & UDP port forwarding including 0-Max (0-65535) all-ports with live per-port traffic & speed monitoring, and a Success Verification Page on port 8080 (leaving ports 80 & 443 free). Always warn users NEVER to forward or bind apps to port 2244 (in use to run the program), port 7500 (reserved for Vampire FRP/Dashboard), or port 20000 (reserved to run the IPv4 tunnel)."
 
 call_gemini() {
   local api_key="$1" query="$2"
@@ -3681,7 +3695,7 @@ case "$CMD" in
     echo -e "    ${CYAN}sudo vampire admin${NC}                           Hosting Admin Terminal (Check Shared IPv4 & Assign Node Ports)"
     echo ""
     echo -e "  ${BOLD}Port Forwarding & SSH:${NC}"
-    echo -e "    ${CYAN}sudo vampire add 0-65535 [tcp|udp|both]${NC}      Forward 0-Max ALL ports (excludes 7500 & 20000)"
+    echo -e "    ${CYAN}sudo vampire add 0-65535 [tcp|udp|both]${NC}      Forward 0-Max ALL ports (excludes 2244, 7500 & 20000)"
     echo -e "    ${CYAN}sudo vampire add <port|range> [tcp|udp|both]${NC} Forward custom TCP/UDP port or range"
     echo -e "    ${CYAN}sudo vampire remove <port|all>${NC}               Remove a port forward rule"
     echo -e "    ${CYAN}sudo vampire setup ssh${NC}                       Setup SSH on port 24 (root + password auth)"

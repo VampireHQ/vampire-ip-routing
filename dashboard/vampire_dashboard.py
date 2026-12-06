@@ -7,6 +7,7 @@ Vampire Custom Port Management & Traffic Dashboard (Port 7500)
 - Live per-port and per-node traffic & bandwidth speed monitoring.
 - Enforces Dedicated IPv4 vs Shared IPv4 node port allocations (including FRP httpPlugin hook).
 - Protects reserved system ports:
+    * 2244  -> In use to run the program
     * 7500  -> Vampire FRP / Port Management Dashboard
     * 20000 -> IPv4 Routing Tunnel Engine
 """
@@ -33,10 +34,11 @@ STATE_FILE = os.path.join(VAMPIRE_DIR, "state.json")
 INTERNAL_KEY_FILE = os.path.join(VAMPIRE_DIR, "internal.key")
 
 RESERVED_PORTS = {
+    2244: "In use to run the program",
     7500: "Reserved for our FRP / Vampire Dashboard",
     20000: "Reserved to run the IPv4 Routing Tunnel",
 }
-INTERNAL_SKIP_PORTS = {7500, 20000, 17400, 17500}
+INTERNAL_SKIP_PORTS = {2244, 7500, 20000, 17400, 17500}
 MAX_DIRECT_EXPAND = 500
 
 STATE_LOCK = threading.RLock()
@@ -75,7 +77,7 @@ def parse_port_ranges(spec, reject_explicit_reserved=True):
         raise ValueError("Port specification cannot be empty.")
 
     if raw in ("all", "0-max", "1-max", "0-65535", "1-65535", "*"):
-        return [(1, 65535)], [7500, 20000], True
+        return [(1, 65535)], sorted(RESERVED_PORTS.keys()), True
 
     ranges = []
     skipped = set()
@@ -87,7 +89,7 @@ def parse_port_ranges(spec, reject_explicit_reserved=True):
             continue
         if part in ("all", "0-max", "1-max", "*"):
             ranges.append((1, 65535))
-            skipped.update([7500, 20000])
+            skipped.update(RESERVED_PORTS.keys())
             is_all = True
             continue
 
@@ -115,7 +117,7 @@ def parse_port_ranges(spec, reject_explicit_reserved=True):
             p = int(part)
             if p == 0:
                 ranges.append((1, 65535))
-                skipped.update([7500, 20000])
+                skipped.update(RESERVED_PORTS.keys())
                 is_all = True
                 continue
             if p < 1 or p > 65535:
@@ -772,16 +774,17 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
 </head>
 <body>
   <div class="wrap">
-    <!-- ALWAYS-VISIBLE WARNING SIGN FOR PORTS 7500 & 20000 -->
+    <!-- ALWAYS-VISIBLE WARNING SIGN FOR PORTS 2244, 7500 & 20000 -->
     <div class="warn-banner">
       <div class="warn-left">
         <div class="warn-icon">⚠️</div>
         <div>
           <div class="warn-title">Reserved Vampire System Ports &mdash; Do NOT Forward or Bind Apps to These Ports</div>
-          <div class="warn-sub">When forwarding single ports or <strong>0&ndash;Max (0&ndash;65535)</strong> ranges on TCP/UDP, these two ports are protected automatically:</div>
+          <div class="warn-sub">When forwarding single ports or <strong>0&ndash;Max (0&ndash;65535)</strong> ranges on TCP/UDP, these three ports are protected automatically:</div>
         </div>
       </div>
       <div class="warn-pills">
+        <span class="warn-pill">🚫 Port 2244 &mdash; In Use to Run the Program</span>
         <span class="warn-pill">🚫 Port 7500 &mdash; Vampire FRP / Dashboard</span>
         <span class="warn-pill">🚫 Port 20000 &mdash; IPv4 Routing Tunnel</span>
       </div>
@@ -890,13 +893,13 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
         <div class="card">
           <div class="card-header">
             <div class="card-title">➕ Add TCP / UDP Port Forward (Single, Range, or 0&ndash;Max)</div>
-            <span style="font-size:0.8rem; color:var(--muted);">Zero-downtime hot-reload (ports 7500 &amp; 20000 auto-protected)</span>
+            <span style="font-size:0.8rem; color:var(--muted);">Zero-downtime hot-reload (ports 2244, 7500 &amp; 20000 auto-protected)</span>
           </div>
 
           <div class="quick-bar">
             <div>
               <strong style="color:#fff; font-size:0.94rem;">🚀 Quick 0&ndash;Max Port Forwarding (0&ndash;65535)</strong>
-              <div style="font-size:0.82rem; color:var(--muted);">Forward all allowed ports on TCP, UDP, or Both in 1 click (excludes reserved 7500 &amp; 20000).</div>
+              <div style="font-size:0.82rem; color:var(--muted);">Forward all allowed ports on TCP, UDP, or Both in 1 click (excludes reserved 2244, 7500 &amp; 20000).</div>
             </div>
             <div class="quick-actions">
               <button class="btn btn-green btn-sm" onclick="quickZeroMax('both')">Forward 0&ndash;Max (TCP + UDP)</button>
@@ -1123,6 +1126,11 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       if (!v) { warn.className = 'alert-msg'; return; }
       const parts = v.split(',').map(x => x.trim());
       for (const p of parts) {
+        if (p === '2244') {
+          warn.textContent = '⚠️ Port 2244 cannot be used — it is in use to run the program!';
+          warn.className = 'alert-msg alert-err';
+          return;
+        }
         if (p === '7500') {
           warn.textContent = '⚠️ Port 7500 cannot be used — it is reserved for our FRP / Vampire Dashboard!';
           warn.className = 'alert-msg alert-err';
@@ -1135,7 +1143,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
         }
       }
       if (v === '0-65535' || v.toLowerCase() === '0-max' || v.toLowerCase() === 'all') {
-        warn.textContent = '✓ 0–Max All-Ports selected: Ports 7500 (FRP/Dashboard) and 20000 (IPv4 Tunnel) will be automatically protected.';
+        warn.textContent = '✓ 0–Max All-Ports selected: Ports 2244 (Program), 7500 (FRP/Dashboard), and 20000 (IPv4 Tunnel) will be automatically protected.';
         warn.className = 'alert-msg alert-ok';
         return;
       }
@@ -1406,7 +1414,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
             local_ip: '127.0.0.1'
           })
         });
-        showMsg(res.message || '0–Max port forwarding activated! (Ports 7500 & 20000 protected)', false);
+        showMsg(res.message || '0–Max port forwarding activated! (Ports 2244, 7500 & 20000 protected)', false);
         await refreshDashboard();
       } catch (err) {
         showMsg(err.message, true);
@@ -1452,7 +1460,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     }
 
     async function promptAssignPorts(nodeId, currentPorts) {
-      const next = prompt('Enter assigned TCP/UDP ports or ranges for ' + nodeId + ' (do NOT use 7500 or 20000):', currentPorts);
+      const next = prompt('Enter assigned TCP/UDP ports or ranges for ' + nodeId + ' (do NOT use 2244, 7500, or 20000):', currentPorts);
       if (next === null) return;
       try {
         await api('/api/nodes/assign', { method: 'POST', body: JSON.stringify({ node_id: nodeId, assigned_ports: next }) });
@@ -2110,7 +2118,7 @@ def run_cli(args):
         print(f"  Gateway IP:     {gw.get('public_ip')}   |   Dashboard: http://{gw.get('public_ip')}:7500")
         print(f"  IPv4 Mode:      {gw.get('mode', 'dedicated').upper()} IPv4")
         print(f"  Admin Login:    {gw.get('admin_user') or 'configured'}")
-        print(f"  Reserved Ports: 7500 (FRP/Dashboard) & 20000 (IPv4 Tunnel) -- DO NOT USE")
+        print(f"  Reserved Ports: 2244 (Program), 7500 (FRP/Dashboard) & 20000 (IPv4 Tunnel) -- DO NOT USE")
         print("-" * 80)
         print(f"  {'NODE ID':<18} {'NAME':<18} {'STATUS':<10} {'ASSIGNED PORTS':<22} {'TRAFFIC IN/OUT'}")
         print("-" * 80)
@@ -2232,7 +2240,7 @@ def run_server():
     t.start()
 
     srv = ThreadedHTTPServer((bind_addr, port), DashboardHandler)
-    print(f"[Vampire Dashboard] Listening on http://{bind_addr}:{port} (Reserved ports: 7500, 20000)")
+    print(f"[Vampire Dashboard] Listening on http://{bind_addr}:{port} (Reserved ports: 2244, 7500, 20000)")
     srv.serve_forever()
 
 

@@ -6,10 +6,11 @@ Route and port forward traffic across your servers with persistent high-performa
 
 > [!WARNING]
 > **Reserved System Ports — Do NOT Use for Your Apps or Forwarding:**
+> - **Port `2244`** — **In use to run the program**
 > - **Port `7500`** — Reserved for our **FRP / Custom Vampire Port Management Dashboard**
 > - **Port `20000`** — Reserved to **run the IPv4 Routing Tunnel**
 >
-> *(When forwarding `0–Max` / `0–65535` on TCP & UDP, Vampire automatically skips and protects ports `7500` and `20000`.)*
+> *(When forwarding `0–Max` / `0–65535` on TCP & UDP, Vampire automatically skips and protects ports `2244`, `7500`, and `20000`.)*
 
 ---
 
@@ -81,7 +82,7 @@ Open `http://<GATEWAY_IP>:7500` and sign in with the **Username & Password** you
 - **`0–Max` (`0–65535`) All-Ports Forwarding:** Forward `0` to `65535` (max port) on **TCP**, **UDP**, or **TCP + UDP** in one click — with zero-downtime hot reload.
 - **Watch Live Per-Port Traffic:** Monitor real-time **Download Speed (`KB/s`, `MB/s`)**, **Upload Speed**, **Total Traffic In / Out**, **Active Connections**, and **Online/Offline Status** for **each individual TCP & UDP port** plus a live bandwidth graph.
 - **Dedicated & Shared IPv4 Node Control:** Switch between Dedicated IPv4 and Shared IPv4, create customer Nodes, assign non-overlapping port allocations, and copy 1-command Node installers.
-- **Built-in Reserved Port Guard:** Displays a permanent warning banner and blocks accidental forwarding of **Port `7500`** (Vampire FRP/Dashboard) and **Port `20000`** (IPv4 Tunnel).
+- **Built-in Reserved Port Guard:** Displays a permanent warning banner and blocks accidental forwarding of **Port `2244`** (In use to run the program), **Port `7500`** (Vampire FRP/Dashboard), and **Port `20000`** (IPv4 Tunnel).
 
 ---
 
@@ -95,7 +96,7 @@ sudo vampire admin
 
 **Admin Terminal capabilities:**
 - Check all connected & waiting Nodes, IPv4 sharing mode, assigned port ranges, and live traffic per Node.
-- Create new Shared IPv4 Nodes & assign custom TCP/UDP ports or ranges (automatically prevents port conflicts between nodes and blocks `7500` & `20000`).
+- Create new Shared IPv4 Nodes & assign custom TCP/UDP ports or ranges (automatically prevents port conflicts between nodes and blocks `2244`, `7500` & `20000`).
 - Update port allocations for any existing Node in real time.
 - Switch Gateway between **Dedicated IPv4** and **Shared IPv4**.
 - Update Vampire Dashboard (`:7500`) Username & Password.
@@ -108,13 +109,13 @@ sudo vampire admin
 
 All CLI port rules sync automatically with the Vampire Dashboard (`:7500`) with zero tunnel drops:
 
-- `sudo vampire add 0-65535 both` *(or `sudo vampire add all`)* — Forward **`0–Max` (`0–65535`)** TCP & UDP ports (auto-skips `7500` & `20000`)
+- `sudo vampire add 0-65535 both` *(or `sudo vampire add all`)* — Forward **`0–Max` (`0–65535`)** TCP & UDP ports (auto-skips `2244`, `7500` & `20000`)
 - `sudo vampire add <port> [tcp|udp|both]` — Forward a specific port (e.g. `sudo vampire add 25565 both`)
 - `sudo vampire add <start-end> [tcp|udp|both]` — Forward a port range (e.g. `sudo vampire add 30000-30050 udp`)
 - `sudo vampire remove <port|all>` — Remove a port forward rule
 
 > [!CAUTION]
-> Never bind applications to or forward **Port `7500`** (used for our FRP / Vampire Dashboard) or **Port `20000`** (used to run the IPv4 tunnel).
+> Never bind applications to or forward **Port `2244`** (in use to run the program), **Port `7500`** (used for our FRP / Vampire Dashboard), or **Port `20000`** (used to run the IPv4 tunnel).
 
 ---
 
@@ -156,7 +157,7 @@ sudo vampire 247 run "java -Xmx4G -jar server.jar nogui"
 | `sudo vampire gateway` | Setup Gateway + Custom Dashboard (`:7500`) + Dedicated/Shared IPv4 |
 | `sudo vampire node --server <IP> --token <TOKEN>` | Connect Node Server (Success Page on `:8080`, leaves `80`/`443` free) |
 | `sudo vampire admin` | Launch Gateway Hosting Admin Terminal (Shared IPv4 & Node Port Allocation) |
-| `sudo vampire add 0-65535 [tcp\|udp\|both]` | Forward `0–Max` (`0–65535`) TCP & UDP ports (skips `7500` & `20000`) |
+| `sudo vampire add 0-65535 [tcp\|udp\|both]` | Forward `0–Max` (`0–65535`) TCP & UDP ports (skips `2244`, `7500` & `20000`) |
 | `sudo vampire add <port\|range> [proto]` | Forward a specific port or range (`tcp`, `udp`, or `both`) |
 | `sudo vampire remove <port\|all>` | Remove a port forward rule |
 | `sudo vampire setup ssh` | Configure SSH on port 24 (root + password) |
@@ -174,6 +175,7 @@ sudo vampire 247 run "java -Xmx4G -jar server.jar nogui"
 
 | Port | Purpose | Notes |
 | :--- | :--- | :--- |
+| **`<GATEWAY_IP>:2244`** | **Program Runtime Port** | In use to run the program (**Reserved — Do NOT Forward**) |
 | **`http://<GATEWAY_IP>:7500`** | **Custom Vampire Dashboard** | Port Management (TCP/UDP, `0–Max`), Live Traffic & Shared IPv4 (**Reserved — Do NOT Forward**) |
 | **`<GATEWAY_IP>:20000`** | **IPv4 Tunnel Engine** | High-speed Gateway ↔ Node tunnel (**Reserved — Do NOT Forward**) |
 | **`http://<GATEWAY_IP>:8080`** | **Success Verification Page** | Confirms routing is live without taking ports `80` or `443` |

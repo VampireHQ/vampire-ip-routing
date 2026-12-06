@@ -322,7 +322,8 @@
     <div class="card" style="border-color: rgba(245, 158, 11, 0.5); background: linear-gradient(135deg, rgba(30, 20, 10, 0.85), rgba(28, 12, 20, 0.9)); padding: 22px 26px;">
       <div class="card-title" style="color: #fde68a; margin-bottom: 10px; padding-bottom: 10px;"><span class="icon">⚠️</span> Reserved System Ports &mdash; Do NOT Use</div>
       <p class="step-desc" style="color: #fed7aa; margin-bottom: 0;">
-        Never bind applications to or manually forward these two reserved Vampire system ports (automatically skipped when forwarding <code>0-65535</code>):<br>
+        Never bind applications to or manually forward these three reserved Vampire system ports (automatically skipped when forwarding <code>0-65535</code>):<br>
+        &bull; <strong style="color:#fda4af;">Port <code>2244</code></strong> &mdash; <strong>In use to run the program</strong><br>
         &bull; <strong style="color:#fda4af;">Port <code>7500</code></strong> &mdash; Reserved for our <strong>FRP / Custom Vampire Port Management Dashboard</strong><br>
         &bull; <strong style="color:#fda4af;">Port <code>20000</code></strong> &mdash; Reserved to <strong>run the IPv4 Routing Tunnel</strong>
       </p>
@@ -443,7 +444,7 @@
             <span class="cmd-code">sudo vampire add 0-65535 both</span>
             <button class="copy-btn" onclick="copyText('sudo vampire add 0-65535 both', this)">Copy</button>
           </div>
-          <span class="cmd-item-desc">Forward 0&ndash;Max (all 65,535 TCP &amp; UDP ports, auto-protecting 7500 &amp; 20000)</span>
+          <span class="cmd-item-desc">Forward 0&ndash;Max (all 65,535 TCP &amp; UDP ports, auto-protecting 2244, 7500 &amp; 20000)</span>
         </div>
         <div class="cmd-item">
           <div class="cmd-item-header">

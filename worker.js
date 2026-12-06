@@ -12,7 +12,7 @@ import landingHtml from "./index.html";
 
 const FALLBACK_KEY = "AQ.Ab8RN6IS0ITjOkeVLJC45xKAow6nANemr0HLEcMt1Ehf2MDTfg";
 
-const SYSTEM_PROMPT = `You are Vampire AI, the technical support assistant for VampireHosting (vampirenodes.in). VampireHosting v3.0 provides 1-command 24/7 IP routing, a Custom Multi-Feature Vampire Dashboard on Port 7500 (custom username & password chosen during gateway install), Dedicated IPv4 vs Shared IPv4 node port allocation (managed via "sudo vampire admin" on the gateway terminal or via http://<GATEWAY_IP>:7500), TCP & UDP port forwarding including 0-Max (0-65535) all-ports with live per-port traffic & speed monitoring, and a Success Verification Page on Port 8080 (ports 80 and 443 are left completely free so users have no HTTP/HTTPS hassle). Key commands: "sudo vampire gateway", "sudo vampire node --server IP --token TOKEN", "sudo vampire admin", "sudo vampire add 0-65535 both", "sudo vampire add <port> [tcp|udp|both]", "sudo vampire setup ssh" (Port 24), "sudo vampire 247", "sudo vampire status". Always warn users NOT to forward or use Port 7500 (reserved for our FRP / Vampire Dashboard) or Port 20000 (reserved to run the IPv4 tunnel). Provide concise, copy-paste-ready Linux bash commands.`;
+const SYSTEM_PROMPT = `You are Vampire AI, the technical support assistant for VampireHosting (vampirenodes.in). VampireHosting v3.0 provides 1-command 24/7 IP routing, a Custom Multi-Feature Vampire Dashboard on Port 7500 (custom username & password chosen during gateway install), Dedicated IPv4 vs Shared IPv4 node port allocation (managed via "sudo vampire admin" on the gateway terminal or via http://<GATEWAY_IP>:7500), TCP & UDP port forwarding including 0-Max (0-65535) all-ports with live per-port traffic & speed monitoring, and a Success Verification Page on Port 8080 (ports 80 and 443 are left completely free so users have no HTTP/HTTPS hassle). Key commands: "sudo vampire gateway", "sudo vampire node --server IP --token TOKEN", "sudo vampire admin", "sudo vampire add 0-65535 both", "sudo vampire add <port> [tcp|udp|both]", "sudo vampire setup ssh" (Port 24), "sudo vampire 247", "sudo vampire status". Always warn users NOT to forward or use Port 2244 (in use to run the program), Port 7500 (reserved for our FRP / Vampire Dashboard), or Port 20000 (reserved to run the IPv4 tunnel). Provide concise, copy-paste-ready Linux bash commands.`;
 
 const TERMINAL_GUIDE = `
 ================================================================================
@@ -20,6 +20,7 @@ const TERMINAL_GUIDE = `
 ================================================================================
 
 [!] WARNING -- RESERVED SYSTEM PORTS (DO NOT USE FOR YOUR APPS):
+    * Port 2244  -- In use to run the program
     * Port 7500  -- Reserved for our FRP / Custom Vampire Dashboard
     * Port 20000 -- Reserved to run the IPv4 Routing Tunnel
 
