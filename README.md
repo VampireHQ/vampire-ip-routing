@@ -81,6 +81,7 @@ Open `http://<GATEWAY_IP>:7500` and sign in with the **Username & Password** you
 - **TCP & UDP Port Forwarding:** Forward single ports, mapped local-to-public ports (`LocalPort -> PublicPort`), or custom port ranges (`30000-30100`) on **TCP**, **UDP**, or **Both**.
 - **`0–Max` (`0–65535`) All-Ports Forwarding:** Forward `0` to `65535` (max port) on **TCP**, **UDP**, or **TCP + UDP** in one click — with zero-downtime hot reload.
 - **Watch Live Per-Port Traffic:** Monitor real-time **Download Speed (`KB/s`, `MB/s`)**, **Upload Speed**, **Total Traffic In / Out**, **Active Connections**, and **Online/Offline Status** for **each individual TCP & UDP port** plus a live bandwidth graph.
+- **Port Checker & Live Test Pages:** Verify every forwarded port end-to-end with latency checks, and spin up temporary **Vampire Port Verification Webpages (`http://<GATEWAY_IP>:<PORT>`)** + **UDP Echo Responders** on any port before starting your real app.
 - **Dedicated & Shared IPv4 Node Control:** Switch between Dedicated IPv4 and Shared IPv4, create customer Nodes, assign non-overlapping port allocations, and copy 1-command Node installers.
 - **Built-in Reserved Port Guard:** Displays a permanent warning banner and blocks accidental forwarding of **Port `2244`** (In use to run the program), **Port `7500`** (Vampire FRP/Dashboard), and **Port `20000`** (IPv4 Tunnel).
 
@@ -167,7 +168,7 @@ sudo vampire 247 run "java -Xmx4G -jar server.jar nogui"
 | `sudo vampire logs [gateway\|node\|dashboard]` | View real-time tunnel & dashboard logs |
 | `sudo vampire page` | Start or restart Success Verification Page on Port `8080` |
 | `sudo vampire update` | Update vampire CLI to latest release |
-| `sudo vampire uninstall` | Completely uninstall all Vampire services |
+| `sudo vampire uninstall [-y]` | Instant `<1s` complete removal of all Vampire services |
 
 ---
 

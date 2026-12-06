@@ -5,6 +5,7 @@ Vampire Node Sync Agent
 Synchronizes a Vampire Node with the Gateway Vampire Dashboard (:7500):
 - Reports active local TCP & UDP listening sockets (excluding reserved 2244, 7500 & 20000).
 - Pulls assigned ports & Dashboard port forwarding rules (single, range, 0-Max 0-65535).
+- Hosts temporary HTTP Port Verification Pages + UDP Echo Responders requested via Dashboard (:7500).
 - Hot-reloads `frpc` via local admin API (127.0.0.1:17400) with zero tunnel drops.
 """
 
@@ -12,10 +13,11 @@ import hashlib
 import json
 import os
 import re
-import secrets
+import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -25,6 +27,142 @@ NODE_ENV_FILE = os.path.join(VAMPIRE_DIR, "node.env")
 FRPC_TOML = os.path.join(VAMPIRE_DIR, "frpc.toml")
 FRPC_BIN = os.environ.get("FRPC_BIN", "/usr/local/bin/frpc")
 SKIP_PORTS = {2244, 7500, 20000, 17400, 17500}
+
+# port -> {"stop": threading.Event, "tcp": socket, "udp": socket}
+ACTIVE_TEST_PAGES = {}
+TEST_LOCK = threading.Lock()
+
+
+def render_test_page_html(port, gateway_ip, node_name):
+    ts = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime())
+    host = socket.gethostname()
+    return f"""<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1.0">
+<title>Port {port} Verified — Vampire IP Routing</title>
+<style>body{{background:#07070c;color:#f1f5f9;font-family:system-ui,-apple-system,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:16px}}
+.c{{background:rgba(15,15,26,.95);border:1px solid rgba(56,189,248,.45);border-radius:24px;padding:38px;text-align:center;max-width:560px;box-shadow:0 24px 60px rgba(0,0,0,.85)}}
+h1{{background:linear-gradient(135deg,#fff 20%,#38bdf8 65%,#c084fc 100%);-webkit-background-clip:text;-webkit-text-fill-color:transparent;font-size:2.1rem;margin:12px 0}}
+.b{{display:inline-flex;align-items:center;gap:8px;background:rgba(34,197,94,.16);border:1px solid rgba(34,197,94,.45);color:#4ade80;padding:6px 16px;border-radius:999px;font-size:.82rem;font-weight:700}}
+.d{{width:8px;height:8px;background:#22c55e;border-radius:50%;box-shadow:0 0 10px #22c55e}}
+.box{{background:#040409;border:1px solid rgba(168,85,247,.25);border-radius:12px;padding:14px;margin-top:18px;text-align:left;font-family:monospace;font-size:.84rem;color:#cbd5e1;line-height:1.85}}
+.btn{{display:inline-block;margin-top:18px;background:#7e22ce;color:#fff;text-decoration:none;padding:10px 22px;border-radius:10px;font-weight:700;font-size:.88rem}}
+</style></head><body><div class="c">
+<div class="b"><div class="d"></div>Forwarding Verified &mdash; Port {port} Live</div>
+<h1>🦇 Port {port} Works!</h1>
+<p style="color:#94a3b8;font-size:.94rem;">Traffic to <strong>{gateway_ip}:{port}</strong> successfully routed through the Vampire Tunnel directly into your Node server.</p>
+<div class="box">
+&bull; Verified Public Port: <strong style="color:#4ade80;">{port} (TCP HTTP + UDP Echo)</strong><br>
+&bull; Gateway Endpoint: <code>{gateway_ip}:{port}</code><br>
+&bull; Node Name / Host: <code>{node_name} ({host})</code><br>
+&bull; Verified At: <code>{ts}</code>
+</div>
+<a class="btn" href="http://{gateway_ip}:7500" target="_blank">Manage or Stop Test Page in Dashboard (:7500)</a>
+</div></body></html>"""
+
+
+def _tcp_test_loop(sock, stop_evt, port, gateway_ip, node_name):
+    while not stop_evt.is_set():
+        try:
+            conn, _ = sock.accept()
+        except Exception:
+            if stop_evt.is_set():
+                break
+            continue
+        try:
+            conn.settimeout(0.8)
+            try:
+                conn.recv(1024)
+            except Exception:
+                pass
+            body = render_test_page_html(port, gateway_ip, node_name).encode("utf-8")
+            hdr = (
+                "HTTP/1.1 200 OK\r\n"
+                "Content-Type: text/html; charset=utf-8\r\n"
+                f"Content-Length: {len(body)}\r\n"
+                "Connection: close\r\n\r\n"
+            ).encode("ascii")
+            conn.sendall(hdr + body)
+        except Exception:
+            pass
+        finally:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+def _udp_test_loop(usock, stop_evt, port):
+    while not stop_evt.is_set():
+        try:
+            data, addr = usock.recvfrom(512)
+            if data:
+                usock.sendto(f"VAMPIRE_PONG:{port}".encode("ascii"), addr)
+        except socket.timeout:
+            continue
+        except Exception:
+            if stop_evt.is_set():
+                break
+
+
+def sync_test_pages(desired_ports, gateway_ip, node_name):
+    want = {int(p) for p in (desired_ports or []) if str(p).isdigit() and int(p) not in SKIP_PORTS and 1 <= int(p) <= 65535}
+    with TEST_LOCK:
+        # Stop removed test pages immediately
+        for p in list(ACTIVE_TEST_PAGES.keys()):
+            if p not in want:
+                entry = ACTIVE_TEST_PAGES.pop(p)
+                entry["stop"].set()
+                for k in ("tcp", "udp"):
+                    if entry.get(k):
+                        try:
+                            entry[k].close()
+                        except Exception:
+                            pass
+
+        # Start newly requested test pages (if local port isn't already in use by a real app)
+        for p in sorted(want):
+            if p in ACTIVE_TEST_PAGES:
+                continue
+            stop_evt = threading.Event()
+            tsock = None
+            usock = None
+            try:
+                tsock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                tsock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                tsock.bind(("127.0.0.1", p))
+                tsock.listen(16)
+                tsock.settimeout(1.0)
+                threading.Thread(
+                    target=_tcp_test_loop,
+                    args=(tsock, stop_evt, p, gateway_ip, node_name),
+                    daemon=True,
+                ).start()
+            except OSError:
+                if tsock:
+                    try:
+                        tsock.close()
+                    except Exception:
+                        pass
+                tsock = None
+
+            try:
+                usock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                usock.bind(("127.0.0.1", p))
+                usock.settimeout(1.0)
+                threading.Thread(
+                    target=_udp_test_loop,
+                    args=(usock, stop_evt, p),
+                    daemon=True,
+                ).start()
+            except OSError:
+                if usock:
+                    try:
+                        usock.close()
+                    except Exception:
+                        pass
+                usock = None
+
+            if tsock or usock:
+                ACTIVE_TEST_PAGES[p] = {"stop": stop_evt, "tcp": tsock, "udp": usock}
 
 
 def load_env(path):
@@ -42,6 +180,9 @@ def load_env(path):
 
 
 def scan_listening_ports():
+    with TEST_LOCK:
+        temp_test_ports = set(ACTIVE_TEST_PAGES.keys())
+
     found = set()
     cmds = [["ss", "-tulpn"], ["netstat", "-tulpn"]]
     output = ""
@@ -62,14 +203,11 @@ def scan_listening_ports():
         proto = "tcp" if p0.startswith("tcp") else ("udp" if p0.startswith("udp") else "")
         if not proto:
             continue
-        # In `ss -tulpn`, local address:port is column 4 (0-indexed); in `netstat -tulpn`, column 3
-        addr_col = parts[4] if "ss" in (cmds[0][0] if output else "") and not p0.startswith("proto") else parts[3]
-        # Safe fallback: check parts[3] and parts[4] for :<port>
         for candidate in parts[3:5]:
             m = re.search(r":(\d+)$", candidate)
             if m:
                 port = int(m.group(1))
-                if 1 <= port <= 65535 and port not in SKIP_PORTS:
+                if 1 <= port <= 65535 and port not in SKIP_PORTS and port not in temp_test_ports:
                     found.add((port, proto))
                 break
 
@@ -124,7 +262,7 @@ def build_frpc_toml(gateway_ip, sync_data, node_token, local_pass):
     return "\n".join(lines)
 
 
-def sync_once(apply_reload=True):
+def sync_once(apply_reload=True, start_listeners=False):
     env = load_env(NODE_ENV_FILE)
     gw_ip = env.get("GATEWAY_IP", "")
     token = env.get("TOKEN", "")
@@ -149,6 +287,9 @@ def sync_once(apply_reload=True):
     )
     with urllib.request.urlopen(req, timeout=5.0) as resp:
         data = json.loads(resp.read().decode("utf-8"))
+
+    if start_listeners:
+        sync_test_pages(data.get("test_pages") or [], gw_ip, data.get("node_name") or "Node")
 
     new_toml = build_frpc_toml(gw_ip, data, token, local_pass)
     new_hash = hashlib.sha256(new_toml.encode("utf-8")).hexdigest()
@@ -188,9 +329,12 @@ def sync_once(apply_reload=True):
 
 
 def main():
+    signal.signal(signal.SIGTERM, lambda *_: os._exit(0))
+    signal.signal(signal.SIGINT, lambda *_: os._exit(0))
+
     if "--once" in sys.argv:
         try:
-            info = sync_once(apply_reload="--no-reload" not in sys.argv)
+            info = sync_once(apply_reload="--no-reload" not in sys.argv, start_listeners=False)
             print(json.dumps({
                 "ok": True,
                 "node_id": info.get("node_id"),
@@ -213,7 +357,7 @@ def main():
 
     while True:
         try:
-            sync_once(apply_reload=True)
+            sync_once(apply_reload=True, start_listeners=True)
         except Exception:
             pass
         time.sleep(2.5)

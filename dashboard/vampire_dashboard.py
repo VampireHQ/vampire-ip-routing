@@ -13,6 +13,7 @@ Vampire Custom Port Management & Traffic Dashboard (Port 7500)
 """
 
 import base64
+import concurrent.futures
 import hashlib
 import hmac
 import http.cookies
@@ -20,6 +21,8 @@ import json
 import os
 import re
 import secrets
+import signal
+import socket
 import socketserver
 import sys
 import threading
@@ -251,6 +254,7 @@ def default_state():
                 "client_ip": "",
                 "hostname": "",
                 "listening_ports": [],
+                "test_pages": [],
                 "created_at": time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime()),
             }
         },
@@ -388,7 +392,12 @@ def build_desired_proxies_for_node(state, node):
                     if port_in_ranges(p, r_ranges):
                         add_proxy(p, pr, lip, p, f"port-{p}-{pr}")
 
-    # 2. If node has auto_forward enabled, also auto-forward active listening ports within allowed_ranges
+    # 2. Always forward active built-in Test Page ports (TCP HTTP + UDP Echo)
+    for tp in sorted(set(int(x) for x in (node.get("test_pages") or []) if str(x).isdigit())):
+        add_proxy(tp, "tcp", "127.0.0.1", tp, f"port-{tp}-tcp")
+        add_proxy(tp, "udp", "127.0.0.1", tp, f"port-{tp}-udp")
+
+    # 3. If node has auto_forward enabled, also auto-forward active listening ports within allowed_ranges
     if node.get("auto_forward", False):
         for p in sorted(listening_tcp):
             add_proxy(p, "tcp", "127.0.0.1", p, f"port-{p}-tcp")
@@ -864,6 +873,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       <!-- NAVIGATION TABS -->
       <div class="nav-tabs">
         <button class="nav-btn active" id="nav-ports" onclick="switchTab('ports')">⚡ Port Forwarding &amp; Live Traffic</button>
+        <button class="nav-btn" id="nav-checker" onclick="switchTab('checker')">🔍 Port Checker &amp; Test Pages</button>
         <button class="nav-btn" id="nav-nodes" onclick="switchTab('nodes')">🖥️ IPv4 Sharing &amp; Node Allocation</button>
         <button class="nav-btn" id="nav-settings" onclick="switchTab('settings')">⚙️ Gateway Settings</button>
       </div>
@@ -992,6 +1002,94 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
                 </tr>
               </thead>
               <tbody id="traffic-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <!-- TAB 1.5: PORT CHECKER & BUILT-IN VERIFICATION TEST PAGES -->
+      <div id="panel-checker" class="hidden">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <div class="card-title">🔍 End-to-End Port Forwarding Checker (TCP &amp; UDP)</div>
+              <div style="font-size:0.84rem; color:var(--muted); margin-top:3px;">
+                Verify whether every forwarded port is bound on the Gateway AND reachable all the way to your Node server.
+              </div>
+            </div>
+            <button class="btn btn-green btn-sm" onclick="runPortCheck('')">🔍 Check All Forwarded Ports</button>
+          </div>
+
+          <form onsubmit="event.preventDefault(); runPortCheck(document.getElementById('check-ports-input').value);">
+            <div class="form-grid">
+              <div class="field" id="checker-node-wrap">
+                <label>Target Node</label>
+                <select id="checker-node"></select>
+              </div>
+              <div class="field" style="grid-column: span 2;">
+                <label>Custom Port(s) or Range to Check (Leave blank to test all active ports)</label>
+                <input type="text" id="check-ports-input" class="mono-input" placeholder="e.g. 8080, 25565, 24627, 30000-30005">
+              </div>
+              <div class="field">
+                <button type="submit" class="btn" id="btn-run-check" style="width:100%;">Run Live Port Probe</button>
+              </div>
+            </div>
+          </form>
+
+          <div class="table-wrap" style="margin-top:18px;">
+            <table>
+              <thead>
+                <tr>
+                  <th>Public Port</th>
+                  <th>Node</th>
+                  <th>Gateway Tunnel</th>
+                  <th>Node Local Listener</th>
+                  <th>End-to-End Status &amp; Latency</th>
+                  <th>Quick Test / Open</th>
+                </tr>
+              </thead>
+              <tbody id="checker-tbody">
+                <tr><td colspan="6" style="text-align:center;color:var(--muted);">Click <strong>Check All Forwarded Ports</strong> above to test every port end-to-end.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <div class="card-title">🌐 Built-in Port Test Pages (Visual Browser &amp; UDP Echo Verification)</div>
+              <div style="font-size:0.84rem; color:var(--muted); margin-top:3px;">
+                No app running on a port yet? Spin up an instant <strong>Vampire Port Verification Webpage</strong> + <strong>UDP Echo Responder</strong> on your Node so you can open <code class="mono">http://GATEWAY_IP:PORT</code> in your browser to prove forwarding works!
+              </div>
+            </div>
+            <button class="btn btn-crimson btn-sm" onclick="removeTestPage('all')">Stop All Test Pages</button>
+          </div>
+
+          <form onsubmit="addTestPages(event)">
+            <div class="form-grid">
+              <div class="field" style="grid-column: span 2;">
+                <label>Port(s) or Small Range to Host Test Page On (Max 25 at once)</label>
+                <input type="text" id="tp-ports-input" class="mono-input" placeholder="e.g. 3000, 5000, 9000 or 30000-30005" required>
+              </div>
+              <div class="field">
+                <button type="submit" class="btn btn-green" style="width:100%;">🌐 Launch Live Test Page(s)</button>
+              </div>
+            </div>
+          </form>
+
+          <div class="table-wrap" style="margin-top:18px;">
+            <table>
+              <thead>
+                <tr>
+                  <th>Port</th>
+                  <th>Node</th>
+                  <th>Live Browser URL</th>
+                  <th>Protocols Active</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody id="testpages-tbody"></tbody>
             </table>
           </div>
         </div>
@@ -1195,7 +1293,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     }
 
     function switchTab(tab) {
-      ['ports', 'nodes', 'settings'].forEach(t => {
+      ['ports', 'checker', 'nodes', 'settings'].forEach(t => {
         document.getElementById('nav-' + t).classList.toggle('active', t === tab);
         document.getElementById('panel-' + t).classList.toggle('hidden', t !== tab);
       });
@@ -1217,6 +1315,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       document.getElementById('nav-nodes').classList.toggle('hidden', !isAdmin);
       document.getElementById('nav-settings').classList.toggle('hidden', !isAdmin);
       document.getElementById('rule-node-wrap').classList.toggle('hidden', !isAdmin);
+      document.getElementById('checker-node-wrap').classList.toggle('hidden', !isAdmin);
 
       document.getElementById('ip-badge').textContent = gw.public_ip + ' (:20000)';
       const mBadge = document.getElementById('mode-badge');
@@ -1240,13 +1339,17 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       const onlineNodes = nodesArr.filter(n => (now - (n.last_seen || 0)) < 25).length;
       document.getElementById('stat-nodes-sub').textContent = 'Nodes Online: ' + onlineNodes + ' / ' + nodesArr.length;
 
-      // Populate node dropdown safely without resetting selection
-      const sel = document.getElementById('rule-node');
-      const prevVal = sel.value;
-      if (sel.options.length !== nodesArr.length) {
-        sel.innerHTML = nodesArr.map(n => `<option value="${esc(n.id)}">${esc(n.name)} (${esc(n.assigned_ports)})</option>`).join('');
-        if (prevVal) sel.value = prevVal;
-      }
+      // Populate node dropdowns safely without resetting selection
+      ['rule-node', 'checker-node'].forEach(selId => {
+        const sel = document.getElementById(selId);
+        if (!sel) return;
+        const prevVal = sel.value;
+        if (sel.options.length !== nodesArr.length) {
+          sel.innerHTML = nodesArr.map(n => `<option value="${esc(n.id)}">${esc(n.name)} (${esc(n.assigned_ports)})</option>`).join('');
+          if (prevVal) sel.value = prevVal;
+        }
+      });
+      renderTestPagesTable(d);
 
       if (!isAdmin && nodesArr[0]) {
         document.getElementById('assigned-summary').textContent = 'Assigned Ports: ' + nodesArr[0].assigned_ports;
@@ -1485,6 +1588,122 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       } catch (err) { showMsg(err.message, true); }
     }
 
+    function renderTestPagesTable(d) {
+      const tbody = document.getElementById('testpages-tbody');
+      if (!tbody) return;
+      const gwIp = d.gateway.public_ip;
+      const rows = [];
+      Object.values(d.nodes || {}).forEach(n => {
+        (n.test_pages || []).forEach(p => {
+          rows.push({ port: p, node_id: n.id, node_name: n.name });
+        });
+      });
+      if (!rows.length) {
+        tbody.innerHTML = '<tr><td colspan="5" style="text-align:center;color:var(--muted);">No temporary Test Pages active (Success Page on :8080 runs separately). Add any port above to test in your browser!</td></tr>';
+        return;
+      }
+      tbody.innerHTML = rows.map(r => {
+        const url = `http://${gwIp}:${r.port}`;
+        return `<tr>
+          <td class="mono"><strong>:${esc(r.port)}</strong></td>
+          <td>${esc(r.node_name)}</td>
+          <td class="mono"><a href="${esc(url)}" target="_blank" style="color:#38bdf8;text-decoration:none;">${esc(url)} ↗</a></td>
+          <td><span class="badge badge-cyan">HTTP Page + UDP Echo</span></td>
+          <td style="display:flex;gap:6px;">
+            <a href="${esc(url)}" target="_blank" class="btn btn-outline btn-sm">Open Page ↗</a>
+            <button class="btn btn-crimson btn-sm" onclick="removeTestPage(${Number(r.port)}, '${esc(r.node_id)}')">Stop</button>
+          </td>
+        </tr>`;
+      }).join('');
+    }
+
+    async function runPortCheck(portsSpec) {
+      const btn = document.getElementById('btn-run-check');
+      const tbody = document.getElementById('checker-tbody');
+      if (btn) btn.textContent = 'Checking...';
+      tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;color:#38bdf8;">Probing Gateway &amp; Node ports end-to-end...</td></tr>';
+      try {
+        const nodeId = document.getElementById('checker-node').value || (appData && Object.keys(appData.nodes)[0]);
+        const res = await api('/api/ports/check', {
+          method: 'POST',
+          body: JSON.stringify({ node_id: nodeId, ports: portsSpec || '' })
+        });
+        const items = res.results || [];
+        const gwIp = (appData && appData.gateway.public_ip) || location.hostname;
+        if (!items.length) {
+          tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;color:var(--muted);">No forwarded ports found to test. Add a port rule or type custom ports above!</td></tr>';
+        } else {
+          tbody.innerHTML = items.map(it => {
+            let stBadge = '<span class="badge badge-red">🔴 Not Bound</span>';
+            if (it.state === 'open') {
+              stBadge = `<span class="badge badge-green">✅ Verified (${esc(it.latency_ms)} ms)</span>`;
+            } else if (it.state === 'tunnel_only') {
+              stBadge = `<span class="badge badge-purple" style="color:#fde68a;border-color:rgba(245,158,11,0.5);">🟡 Tunnel Open — No App on Node :${esc(it.local_port)}</span>`;
+            }
+            const gwBadge = it.gateway_bound ? '<span class="badge badge-green">BOUND</span>' : '<span class="badge badge-red">OFFLINE</span>';
+            const nlBadge = it.test_page_active
+              ? '<span class="badge badge-cyan">TEST PAGE ACTIVE</span>'
+              : (it.node_listening ? '<span class="badge badge-green">APP LISTENING</span>' : '<span class="badge badge-red">IDLE</span>');
+            const url = `http://${gwIp}:${it.port}`;
+            return `<tr>
+              <td class="mono"><strong>:${esc(it.port)}</strong> <span style="font-size:0.75rem;color:var(--muted);">(${esc(it.proto.toUpperCase())})</span></td>
+              <td>${esc(it.node_name)}</td>
+              <td>${gwBadge}</td>
+              <td>${nlBadge}</td>
+              <td>${stBadge}<div style="font-size:0.76rem;color:var(--muted);margin-top:3px;">${esc(it.detail || '')}</div></td>
+              <td style="display:flex;gap:6px;flex-wrap:wrap;">
+                <a href="${esc(url)}" target="_blank" class="btn btn-outline btn-sm">Open :${esc(it.port)} ↗</a>
+                ${!it.node_listening && !it.test_page_active ? `<button class="btn btn-green btn-sm" onclick="quickSpawnTestPage(${Number(it.port)}, '${esc(it.node_id)}')">Launch Test Page</button>` : ''}
+              </td>
+            </tr>`;
+          }).join('');
+        }
+      } catch (err) {
+        tbody.innerHTML = `<tr><td colspan="6" style="text-align:center;color:#fda4af;">${esc(err.message)}</td></tr>`;
+      } finally {
+        if (btn) btn.textContent = 'Run Live Port Probe';
+      }
+    }
+
+    async function addTestPages(e) {
+      e.preventDefault();
+      try {
+        const nodeId = document.getElementById('checker-node').value || (appData && Object.keys(appData.nodes)[0]);
+        const spec = document.getElementById('tp-ports-input').value;
+        const res = await api('/api/test-pages/add', {
+          method: 'POST',
+          body: JSON.stringify({ node_id: nodeId, ports: spec })
+        });
+        document.getElementById('tp-ports-input').value = '';
+        showMsg(res.message || 'Live Test Page(s) launched! Syncs to Node in ~2 seconds.', false);
+        await refreshDashboard();
+      } catch (err) { showMsg(err.message, true); }
+    }
+
+    async function quickSpawnTestPage(port, nodeId) {
+      try {
+        const res = await api('/api/test-pages/add', {
+          method: 'POST',
+          body: JSON.stringify({ node_id: nodeId, ports: String(port) })
+        });
+        showMsg(res.message || ('Launching Test Page on port ' + port + '... wait 2s then click Open!'), false);
+        await refreshDashboard();
+        setTimeout(() => runPortCheck(String(port)), 3000);
+      } catch (err) { showMsg(err.message, true); }
+    }
+
+    async function removeTestPage(portOrAll, nodeId) {
+      try {
+        const nid = nodeId || document.getElementById('checker-node').value || (appData && Object.keys(appData.nodes)[0]);
+        await api('/api/test-pages/remove', {
+          method: 'POST',
+          body: JSON.stringify({ node_id: nid, port: portOrAll })
+        });
+        showMsg('Stopped Test Page(s) and freed local port(s).', false);
+        await refreshDashboard();
+      } catch (err) { showMsg(err.message, true); }
+    }
+
     async function updateCredentials(e) {
       e.preventDefault();
       try {
@@ -1607,6 +1826,7 @@ def op_create_node(state, name, assigned_ports, auto_forward=True):
         "client_ip": "",
         "hostname": "",
         "listening_ports": [],
+        "test_pages": [],
         "created_at": time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime()),
     }
     state["nodes"][node_id] = node
@@ -1636,6 +1856,175 @@ def op_assign_node_ports(state, node_id, assigned_ports):
     norm_spec = "0-65535" if is_all else ",".join(f"{s}-{e}" if s != e else f"{s}" for s, e in new_ranges)
     state["nodes"][node_id]["assigned_ports"] = norm_spec
     return norm_spec
+
+
+def op_add_test_pages(state, node_id, ports_spec):
+    if node_id not in state["nodes"]:
+        raise ValueError(f"Node '{node_id}' not found.")
+    node = state["nodes"][node_id]
+    ranges, _, is_all = parse_port_ranges(ports_spec, reject_explicit_reserved=True)
+    if is_all or count_ports_in_ranges(ranges) > 25:
+        raise ValueError("Please specify up to 25 ports at a time for live Test Pages (e.g. 3000, 5000, 30000-30010).")
+
+    if state["gateway"].get("mode") == "shared":
+        allowed_ranges, _, _ = parse_port_ranges(node.get("assigned_ports", ""), reject_explicit_reserved=False)
+        for s, e in ranges:
+            for p in range(s, e + 1):
+                if p not in RESERVED_PORTS and not port_in_ranges(p, allowed_ranges):
+                    raise ValueError(f"Port {p} is outside Node '{node['name']}' assigned ports ({node.get('assigned_ports')}).")
+
+    cur = set(int(x) for x in (node.get("test_pages") or []) if str(x).isdigit())
+    added = []
+    for s, e in ranges:
+        for p in range(s, e + 1):
+            if p not in INTERNAL_SKIP_PORTS:
+                cur.add(p)
+                added.append(p)
+    if len(cur) > 50:
+        raise ValueError("Maximum 50 concurrent Test Pages per Node. Stop unused Test Pages first.")
+    node["test_pages"] = sorted(cur)
+    return added
+
+
+def op_remove_test_pages(state, node_id, port_or_all):
+    if node_id not in state["nodes"]:
+        raise ValueError(f"Node '{node_id}' not found.")
+    node = state["nodes"][node_id]
+    if str(port_or_all).lower() == "all":
+        node["test_pages"] = []
+    else:
+        p = int(port_or_all)
+        node["test_pages"] = [x for x in (node.get("test_pages") or []) if int(x) != p]
+
+
+def probe_single_port(port, proto, gw_bound, node_listening, tp_active, node_id, node_name, local_port):
+    t0 = time.perf_counter()
+    state_str = "closed"
+    detail = "Port is not bound on Gateway yet."
+    latency_ms = 0
+
+    # Try TCP probe first if tcp or both
+    if proto in ("tcp", "both"):
+        try:
+            with socket.create_connection(("127.0.0.1", int(port)), timeout=0.6) as s:
+                t_conn = (time.perf_counter() - t0) * 1000.0
+                gw_bound = True
+                s.settimeout(0.22)
+                if tp_active:
+                    try:
+                        s.sendall(b"GET / HTTP/1.0\r\nHost: vampire-check\r\n\r\n")
+                    except Exception:
+                        pass
+                try:
+                    chunk = s.recv(64)
+                    if chunk == b"":
+                        # Immediate EOF -> frps accepted, frpc couldn't connect to localPort on Node
+                        state_str = "tunnel_only"
+                        latency_ms = round(t_conn, 1)
+                        detail = f"Gateway :{port} accepted TCP, but nothing answered on Node 127.0.0.1:{local_port}."
+                    else:
+                        state_str = "open"
+                        latency_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+                        detail = "End-to-end TCP connection verified (Node service responded)."
+                except socket.timeout:
+                    # Socket stayed open waiting for client data -> service on Node accepted connection!
+                    state_str = "open"
+                    latency_ms = round(t_conn, 1)
+                    detail = "End-to-end TCP tunnel open & holding connection."
+        except Exception:
+            if gw_bound:
+                state_str = "tunnel_only"
+                detail = "Proxy registered in tunnel; awaiting local service."
+
+    # Also verify UDP round-trip if UDP Echo Test Page is active or proto == udp
+    if tp_active or proto == "udp":
+        try:
+            usock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            usock.settimeout(0.45)
+            u0 = time.perf_counter()
+            usock.sendto(b"VAMPIRE_PING", ("127.0.0.1", int(port)))
+            data, _ = usock.recvfrom(64)
+            usock.close()
+            if b"VAMPIRE_PONG" in data:
+                state_str = "open"
+                gw_bound = True
+                latency_ms = round((time.perf_counter() - u0) * 1000.0, 1)
+                detail = "End-to-end HTTP + UDP Echo round-trip verified!"
+        except Exception:
+            if proto == "udp" and gw_bound and state_str == "closed":
+                state_str = "open" if node_listening else "tunnel_only"
+                detail = "UDP tunnel bound on Gateway" + (" & Node listening." if node_listening else " (stateless UDP; launch Test Page to echo-verify).")
+
+    return {
+        "port": int(port),
+        "local_port": int(local_port),
+        "proto": proto,
+        "node_id": node_id,
+        "node_name": node_name,
+        "gateway_bound": bool(gw_bound),
+        "node_listening": bool(node_listening),
+        "test_page_active": bool(tp_active),
+        "state": state_str,
+        "latency_ms": latency_ms,
+        "detail": detail,
+    }
+
+
+def check_ports_live(state, node_id, ports_spec=""):
+    if node_id not in state["nodes"]:
+        raise ValueError(f"Node '{node_id}' not found.")
+    node = state["nodes"][node_id]
+    nname = node.get("name", node_id)
+    listening = node.get("listening_ports") or []
+    listen_ports = {int(x["port"]) for x in listening if "port" in x}
+    tp_set = {int(x) for x in (node.get("test_pages") or []) if str(x).isdigit()}
+
+    with TRAFFIC_LOCK:
+        px_snap = dict(PROXY_TRAFFIC)
+
+    targets = {}  # port -> (proto, local_port)
+    if ports_spec and str(ports_spec).strip():
+        ranges, _, is_all = parse_port_ranges(ports_spec, reject_explicit_reserved=True)
+        if is_all or count_ports_in_ranges(ranges) > 60:
+            raise ValueError("Enter up to 60 specific ports at once to probe, or leave blank to check all active forwarded ports.")
+        for s, e in ranges:
+            for p in range(s, e + 1):
+                if p not in INTERNAL_SKIP_PORTS:
+                    targets[p] = ("both", p)
+    else:
+        for px in build_desired_proxies_for_node(state, node):
+            rp = int(px["remotePort"])
+            lp = int(px.get("localPort") or rp)
+            pr = px["type"]
+            if rp in targets and targets[rp][0] != pr:
+                targets[rp] = ("both", lp)
+            else:
+                targets[rp] = (pr, lp)
+
+    port_list = sorted(targets.keys())[:60]
+    if not port_list:
+        return []
+
+    tasks = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(16, len(port_list))) as pool:
+        for p in port_list:
+            pr, lp = targets[p]
+            gw_on = (
+                px_snap.get(f"{node_id}:{p}:tcp", {}).get("status") == "online"
+                or px_snap.get(f"{node_id}:{p}:udp", {}).get("status") == "online"
+            )
+            tasks.append(pool.submit(
+                probe_single_port,
+                p,
+                pr,
+                gw_on,
+                (lp in listen_ports),
+                (p in tp_set),
+                node_id,
+                nname,
+                lp,
+            ))
+        return [f.result() for f in tasks]
 
 
 # ==============================================================================
@@ -1871,6 +2260,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     "frp_server_port": gw.get("bind_port", 20000),
                     "frp_master_token": gw.get("frp_master_token"),
                     "success_port": gw.get("success_port", 8080),
+                    "test_pages": node.get("test_pages", []),
                     "proxies": desired,
                 })
 
@@ -1974,6 +2364,36 @@ class DashboardHandler(BaseHTTPRequestHandler):
                         return self._send_json({"error": "Rule id or port is required"}, 400)
                     save_state(state)
                     return self._send_json({"ok": True})
+
+                if path == "/api/test-pages/add":
+                    target_node = body.get("node_id") if role == "admin" else scoped_node
+                    if not target_node:
+                        target_node = next(iter(state["nodes"].keys()))
+                    added = op_add_test_pages(state, target_node, body.get("ports"))
+                    save_state(state)
+                    ip = state["gateway"].get("public_ip", "GATEWAY_IP")
+                    sample_url = f"http://{ip}:{added[0]}" if added else ""
+                    return self._send_json({
+                        "ok": True,
+                        "added": added,
+                        "message": f"Launched Test Page on port(s) {', '.join(map(str, added))}! Open {sample_url} in ~2 seconds.",
+                    })
+
+                if path == "/api/test-pages/remove":
+                    target_node = body.get("node_id") if role == "admin" else scoped_node
+                    if not target_node:
+                        target_node = next(iter(state["nodes"].keys()))
+                    op_remove_test_pages(state, target_node, body.get("port", "all"))
+                    save_state(state)
+                    return self._send_json({"ok": True})
+
+                if path == "/api/ports/check":
+                    target_node = body.get("node_id") if role == "admin" else scoped_node
+                    if not target_node:
+                        target_node = next(iter(state["nodes"].keys()))
+                    state_snap = json.loads(json.dumps(state))
+                    results = check_ports_live(state_snap, target_node, body.get("ports", ""))
+                    return self._send_json({"ok": True, "results": results})
 
                 # Admin-only endpoints below
                 if role != "admin":
@@ -2231,6 +2651,8 @@ def run_cli(args):
 
 
 def run_server():
+    signal.signal(signal.SIGTERM, lambda *_: os._exit(0))
+    signal.signal(signal.SIGINT, lambda *_: os._exit(0))
     ensure_internal_key()
     state = load_state()
     port = int(os.environ.get("VAMPIRE_DASHBOARD_PORT", state["gateway"].get("dashboard_port", 7500)))
