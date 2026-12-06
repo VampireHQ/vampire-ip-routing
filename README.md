@@ -1,8 +1,15 @@
-# 🦇 Vampire — 1-Command IP Routing & Port Forwarding Tool
+# 🦇 Vampire — 1-Command IP Routing & Custom Port Management Dashboard
 
-> **1-Command 24/7 IP Routing, All-Ports Forwarding, SSH on Port 24, and Disconnect Protection.**
+> **1-Command 24/7 IP Routing, Custom Multi-Feature Vampire Dashboard (`:7500`), Dedicated & Shared IPv4 Management, `0–Max` (`0–65535`) TCP/UDP Port Forwarding, Live Per-Port Traffic Monitor, and Disconnect Protection.**
 
-Route and port forward traffic across your servers with persistent TCP/UDP tunnels and zero downtime.
+Route and port forward traffic across your servers with persistent high-performance TCP/UDP tunnels, zero-downtime hot reloads, and full visual + terminal port control.
+
+> [!WARNING]
+> **Reserved System Ports — Do NOT Use for Your Apps or Forwarding:**
+> - **Port `7500`** — Reserved for our **FRP / Custom Vampire Port Management Dashboard**
+> - **Port `20000`** — Reserved to **run the IPv4 Routing Tunnel**
+>
+> *(When forwarding `0–Max` / `0–65535` on TCP & UDP, Vampire automatically skips and protects ports `7500` and `20000`.)*
 
 ---
 
@@ -11,18 +18,23 @@ Route and port forward traffic across your servers with persistent TCP/UDP tunne
 ```
                         [ Internet / Public Users ]
                                     │
-                                    │ (Traffic: Port 24, 80, 443, 25565, 9090, 1-65535...)
+         (Traffic: TCP & UDP Ports, 0–65535 Max, SSH :24, Success :8080)
                                     ▼
                  ┌──────────────────────────────────────┐
                  │            Gateway Server            │
-                 │    (Receives traffic on Public IP)   │
+                 │  • Public IPv4 (Dedicated or Shared) │
+                 │  • Custom Vampire Dashboard (:7500)  │
+                 │  • IPv4 Tunnel Engine (:20000)       │
+                 │  • Admin Terminal: sudo vampire admin│
                  └──────────────────┬───────────────────┘
                                     │
-                                    │ 24/7 High-Performance Tunnel
+                                    │ 24/7 Zero-Downtime Tunnel
                                     ▼
                  ┌──────────────────────────────────────┐
-                 │             Node Server              │
-                 │    (Runs your Games, Web, Apps, SSH) │
+                 │            Node Server(s)            │
+                 │  • Runs Games, Web, Bots, Databases  │
+                 │  • Ports 80 & 443 left FREE for you! │
+                 │  • Success Verification Page (:8080) │
                  └──────────────────────────────────────┘
 ```
 
@@ -38,69 +50,87 @@ curl -sSL https://iproute.vampirenodes.in | sudo bash -s -- gateway
 ```
 *(Or if cloned locally: `sudo bash vampire.sh gateway`)*
 
-**What it does automatically:**
-- Auto-detects public IPv4.
-- Generates a secure authorization token.
-- Sets up and enables the 24/7 routing gateway service.
-- **Outputs the ready-to-use 1-line command for your Node server.**
+**What the Gateway installer prompts & configures:**
+1. **Custom Dashboard Login:** Choose your own **Username** and **Password** for the Vampire Dashboard (`http://<GATEWAY_IP>:7500`).
+2. **IPv4 Routing Mode Choice:**
+   - **`[1] Dedicated IPv4`** — 1 Node receives full access to the Gateway IPv4, including **`0–Max` (`0–65535`)** TCP & UDP port forwarding.
+   - **`[2] Shared IPv4`** — Multiple Nodes share the same Gateway IPv4. The Hosting Admin can check usage and assign specific ports or port ranges to each Node via `sudo vampire admin` or the Web Dashboard (`:7500`).
+3. **Outputs the ready-to-run 1-line command** for your Node server.
 
 ---
 
 ### Step 2: On your Node Server
 
-Copy and run the command printed by Step 1:
+Copy and run the command printed by Step 1 (or generated in `sudo vampire admin` / Dashboard):
 ```bash
 curl -sSL https://iproute.vampirenodes.in | sudo bash -s -- node --server <GATEWAY_IP> --token <SECRET_TOKEN>
 ```
 
 **Once connected:**
-- Ports `80` (HTTP), `443` (HTTPS), `25565` (Minecraft), and `9090` (Success Page) are live immediately.
-- Verification page is accessible at `http://<GATEWAY_IP>:9090`.
+- **Ports `80` (HTTP) and `443` (HTTPS) are NOT claimed automatically** — zero conflicts or hassle when running Nginx, Caddy, Apache, or custom web apps!
+- **Success Verification Page** goes live on **Port `8080`**: `http://<GATEWAY_IP>:8080`
+- **Custom Vampire Dashboard** is live on **Port `7500`**: `http://<GATEWAY_IP>:7500`
+
+---
+
+## 🖥️ Custom Vampire Dashboard (`Port 7500`)
+
+Open `http://<GATEWAY_IP>:7500` and sign in with the **Username & Password** you chose during Gateway installation (or sign in with a **Node Token** for node-scoped access on Shared IPv4):
+
+- **TCP & UDP Port Forwarding:** Forward single ports, mapped local-to-public ports (`LocalPort -> PublicPort`), or custom port ranges (`30000-30100`) on **TCP**, **UDP**, or **Both**.
+- **`0–Max` (`0–65535`) All-Ports Forwarding:** Forward `0` to `65535` (max port) on **TCP**, **UDP**, or **TCP + UDP** in one click — with zero-downtime hot reload.
+- **Watch Live Per-Port Traffic:** Monitor real-time **Download Speed (`KB/s`, `MB/s`)**, **Upload Speed**, **Total Traffic In / Out**, **Active Connections**, and **Online/Offline Status** for **each individual TCP & UDP port** plus a live bandwidth graph.
+- **Dedicated & Shared IPv4 Node Control:** Switch between Dedicated IPv4 and Shared IPv4, create customer Nodes, assign non-overlapping port allocations, and copy 1-command Node installers.
+- **Built-in Reserved Port Guard:** Displays a permanent warning banner and blocks accidental forwarding of **Port `7500`** (Vampire FRP/Dashboard) and **Port `20000`** (IPv4 Tunnel).
+
+---
+
+## 🛠️ Gateway Hosting Admin Terminal (`sudo vampire admin`)
+
+On your Gateway server, manage **Dedicated IPv4** and **Shared IPv4** sharing directly from an interactive terminal interface:
+
+```bash
+sudo vampire admin
+```
+
+**Admin Terminal capabilities:**
+- Check all connected & waiting Nodes, IPv4 sharing mode, assigned port ranges, and live traffic per Node.
+- Create new Shared IPv4 Nodes & assign custom TCP/UDP ports or ranges (automatically prevents port conflicts between nodes and blocks `7500` & `20000`).
+- Update port allocations for any existing Node in real time.
+- Switch Gateway between **Dedicated IPv4** and **Shared IPv4**.
+- Update Vampire Dashboard (`:7500`) Username & Password.
+
+*(Direct CLI subcommands also supported: `sudo vampire admin status`, `sudo vampire admin create <name> <ports>`, `sudo vampire admin assign <node_id> <ports>`, `sudo vampire admin mode <dedicated|shared>`.)*
+
+---
+
+## ⚡ CLI Port Forwarding Commands
+
+All CLI port rules sync automatically with the Vampire Dashboard (`:7500`) with zero tunnel drops:
+
+- `sudo vampire add 0-65535 both` *(or `sudo vampire add all`)* — Forward **`0–Max` (`0–65535`)** TCP & UDP ports (auto-skips `7500` & `20000`)
+- `sudo vampire add <port> [tcp|udp|both]` — Forward a specific port (e.g. `sudo vampire add 25565 both`)
+- `sudo vampire add <start-end> [tcp|udp|both]` — Forward a port range (e.g. `sudo vampire add 30000-30050 udp`)
+- `sudo vampire remove <port|all>` — Remove a port forward rule
+
+> [!CAUTION]
+> Never bind applications to or forward **Port `7500`** (used for our FRP / Vampire Dashboard) or **Port `20000`** (used to run the IPv4 tunnel).
 
 ---
 
 ## 🔑 SSH Setup on Port 24
 
-To access your server via SSH on port 24 with root login and password authentication:
+To access your Node server via SSH on port 24 with root login and password authentication:
 
 ```bash
 sudo vampire setup ssh
 ```
-
-**What it does automatically:**
-- Configures SSH daemon to listen on **Port 24**.
-- Enables `PermitRootLogin yes`.
-- Enables `PasswordAuthentication yes`.
-- Prompts you to set/update the root password.
-- Restarts the SSH service cleanly.
-- Forwards port 24 through the tunnel to your Gateway.
-- Prints the exact connection command:
+- Configures SSH on **Port 24** (`PermitRootLogin yes`, `PasswordAuthentication yes`).
+- Prompts to set or auto-generate the root password.
+- Automatically forwards port `24` through the Gateway tunnel:
   ```bash
   ssh root@<GATEWAY_IP> -p 24
   ```
-
----
-
-## ⚡ Automatic Port Forwarding (Zero Manual Setup)
-
-**No manual port adding required!** 
-
-Every port you open on your Node server is **automatically forwarded in real-time**:
-- Launch Minecraft on `25565`? Immediately accessible at `<GATEWAY_IP>:25565`.
-- Launch FiveM on `30120`? Immediately accessible at `<GATEWAY_IP>:30120`.
-- Launch a web app on `80`/`443` or `3000`? Accessible immediately on your Gateway IP.
-- Any game server, Docker container, or database on TCP or UDP works out of the box!
-
-The built-in auto-port daemon continuously detects new listening ports and auto-forwards them instantly.
-
----
-
-### Manual Port Commands (Optional)
-
-If you ever wish to manually manage specific port rules:
-- `sudo vampire add all` &mdash; Force-forward all 65,535 TCP & UDP ports
-- `sudo vampire add <port> [tcp|udp|both]` &mdash; Forward a custom port
-- `sudo vampire remove <port|all>` &mdash; Remove a port forward rule
 
 ---
 
@@ -111,14 +141,8 @@ Prevent SSH disconnects from closing your processes, tunnels, and servers:
 ```bash
 sudo vampire 247
 ```
-- Enables user lingering so processes survive SSH logout.
-- Configures systemd-logind (`KillUserProcesses=no`).
-- Tunes TCP keepalive (60s probe cycles).
-- Enables 30-second auto-healing watchdog service.
 
-### Run Any Server / Game 24/7
-
-Daemonize any app or game into an auto-restarting background systemd service:
+Daemonize any game server, web app, or bot into an auto-restarting 24/7 background systemd service:
 ```bash
 sudo vampire 247 run "java -Xmx4G -jar server.jar nogui"
 ```
@@ -129,25 +153,27 @@ sudo vampire 247 run "java -Xmx4G -jar server.jar nogui"
 
 | Command | Description |
 | :--- | :--- |
-| `sudo vampire gateway` | Setup Gateway Server |
-| `sudo vampire node --server <IP> --token <TOKEN>` | Connect Node Server |
+| `sudo vampire gateway` | Setup Gateway + Custom Dashboard (`:7500`) + Dedicated/Shared IPv4 |
+| `sudo vampire node --server <IP> --token <TOKEN>` | Connect Node Server (Success Page on `:8080`, leaves `80`/`443` free) |
+| `sudo vampire admin` | Launch Gateway Hosting Admin Terminal (Shared IPv4 & Node Port Allocation) |
+| `sudo vampire add 0-65535 [tcp\|udp\|both]` | Forward `0–Max` (`0–65535`) TCP & UDP ports (skips `7500` & `20000`) |
+| `sudo vampire add <port\|range> [proto]` | Forward a specific port or range (`tcp`, `udp`, or `both`) |
+| `sudo vampire remove <port\|all>` | Remove a port forward rule |
 | `sudo vampire setup ssh` | Configure SSH on port 24 (root + password) |
-| `sudo vampire add all` | Forward all 65,535 TCP & UDP ports |
-| `sudo vampire add <port> [proto]` | Forward a specific port (`tcp`, `udp`, or `both`) |
-| `sudo vampire remove <port\|all>` | Stop forwarding a port |
 | `sudo vampire 247` | Enable 24/7 uptime & anti-SSH-disconnect shield |
 | `sudo vampire 247 app` | Interactive 24/7 service daemonizer wizard |
-| `sudo vampire status` | Check service health & active forwarded routes |
-| `sudo vampire logs` | View real-time tunnel logs |
-| `sudo vampire page` | Start success test page on Port 9090 |
-| `sudo vampire update` | Update vampire script to latest release |
-| `sudo vampire uninstall` | Completely uninstall vampire services |
+| `sudo vampire status` | Check service health, IPv4 mode, nodes & active routes |
+| `sudo vampire logs [gateway\|node\|dashboard]` | View real-time tunnel & dashboard logs |
+| `sudo vampire page` | Start or restart Success Verification Page on Port `8080` |
+| `sudo vampire update` | Update vampire CLI to latest release |
+| `sudo vampire uninstall` | Completely uninstall all Vampire services |
 
 ---
 
-## 🌐 Success Verification Page
+## 🌐 Web Endpoints Summary
 
-When the Node connects, the success test page is served on port 9090:
-```
-http://<GATEWAY_IP>:9090
-```
+| Port | Purpose | Notes |
+| :--- | :--- | :--- |
+| **`http://<GATEWAY_IP>:7500`** | **Custom Vampire Dashboard** | Port Management (TCP/UDP, `0–Max`), Live Traffic & Shared IPv4 (**Reserved — Do NOT Forward**) |
+| **`<GATEWAY_IP>:20000`** | **IPv4 Tunnel Engine** | High-speed Gateway ↔ Node tunnel (**Reserved — Do NOT Forward**) |
+| **`http://<GATEWAY_IP>:8080`** | **Success Verification Page** | Confirms routing is live without taking ports `80` or `443` |

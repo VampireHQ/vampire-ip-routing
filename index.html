@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Vampire — 1-Command IP Routing &amp; Port Forwarding Guide</title>
-  <meta name="description" content="1-command IP router, all-port forwarding, SSH port 24 setup, and 24/7 disconnect protection guide.">
+  <title>Vampire — 1-Command IP Routing &amp; Port Management Dashboard</title>
+  <meta name="description" content="1-command IP router, Custom Vampire Dashboard (:7500), Dedicated & Shared IPv4, 0-Max TCP/UDP port forwarding, SSH port 24 setup, and 24/7 disconnect protection.">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
@@ -64,7 +64,6 @@
       gap: 24px;
     }
 
-    /* Top Badge */
     .badge-bar {
       display: flex;
       justify-content: center;
@@ -102,11 +101,7 @@
       50% { opacity: 0.35; transform: scale(0.85); }
     }
 
-    /* Header */
-    .header {
-      text-align: center;
-      margin-bottom: 8px;
-    }
+    .header { text-align: center; margin-bottom: 8px; }
 
     h1.title {
       font-size: 2.8rem;
@@ -121,11 +116,10 @@
     p.subtitle {
       font-size: 1.05rem;
       color: var(--text-muted);
-      max-width: 600px;
+      max-width: 640px;
       margin: 0 auto;
     }
 
-    /* Cards */
     .card {
       background: var(--card-bg);
       border: 1px solid var(--card-border);
@@ -137,9 +131,7 @@
       transition: border-color 0.25s;
     }
 
-    .card:hover {
-      border-color: var(--card-border-hover);
-    }
+    .card:hover { border-color: var(--card-border-hover); }
 
     .card-title {
       font-size: 1.25rem;
@@ -153,11 +145,8 @@
       padding-bottom: 14px;
     }
 
-    .card-title .icon {
-      font-size: 1.35rem;
-    }
+    .card-title .icon { font-size: 1.35rem; }
 
-    /* Command Box */
     .step-label {
       font-size: 0.8rem;
       font-weight: 700;
@@ -198,9 +187,7 @@
       flex: 1;
     }
 
-    .cmd-text::-webkit-scrollbar {
-      display: none;
-    }
+    .cmd-text::-webkit-scrollbar { display: none; }
 
     .copy-btn {
       background: var(--purple-dark);
@@ -216,16 +203,9 @@
       flex-shrink: 0;
     }
 
-    .copy-btn:hover {
-      background: var(--purple);
-      transform: translateY(-1px);
-    }
+    .copy-btn:hover { background: var(--purple); transform: translateY(-1px); }
+    .copy-btn.copied { background: #16a34a !important; }
 
-    .copy-btn.copied {
-      background: #16a34a !important;
-    }
-
-    /* Feature Note / Alert Box */
     .note-box {
       background: rgba(168, 85, 247, 0.07);
       border: 1px solid rgba(168, 85, 247, 0.25);
@@ -236,11 +216,9 @@
       margin-bottom: 18px;
     }
 
-    .note-box strong {
-      color: #fff;
-    }
+    .note-box strong { color: #fff; }
 
-    .note-box code {
+    .note-box code, .step-desc code {
       font-family: var(--mono);
       background: rgba(168, 85, 247, 0.2);
       color: #c084fc;
@@ -249,12 +227,7 @@
       font-size: 0.82rem;
     }
 
-    /* Command Quick Reference Grid */
-    .cmd-grid {
-      display: grid;
-      grid-template-columns: 1fr;
-      gap: 12px;
-    }
+    .cmd-grid { display: grid; grid-template-columns: 1fr; gap: 12px; }
 
     .cmd-item {
       background: rgba(255, 255, 255, 0.02);
@@ -273,19 +246,9 @@
       gap: 12px;
     }
 
-    .cmd-code {
-      font-family: var(--mono);
-      font-size: 0.85rem;
-      color: #a855f7;
-      font-weight: 600;
-    }
+    .cmd-code { font-family: var(--mono); font-size: 0.85rem; color: #a855f7; font-weight: 600; }
+    .cmd-item-desc { font-size: 0.82rem; color: var(--text-muted); }
 
-    .cmd-item-desc {
-      font-size: 0.82rem;
-      color: var(--text-muted);
-    }
-
-    /* Success Page Card */
     .success-card {
       background: linear-gradient(135deg, rgba(15, 15, 24, 0.95), rgba(24, 15, 38, 0.95));
       border: 1px solid rgba(168, 85, 247, 0.35);
@@ -298,10 +261,7 @@
       flex-wrap: wrap;
     }
 
-    .success-info {
-      flex: 1;
-      min-width: 240px;
-    }
+    .success-info { flex: 1; min-width: 240px; }
 
     .success-badge {
       display: inline-block;
@@ -317,17 +277,8 @@
       letter-spacing: 0.5px;
     }
 
-    .success-title {
-      font-size: 1.15rem;
-      font-weight: 700;
-      color: #fff;
-      margin-bottom: 4px;
-    }
-
-    .success-desc {
-      font-size: 0.85rem;
-      color: var(--text-muted);
-    }
+    .success-title { font-size: 1.15rem; font-weight: 700; color: #fff; margin-bottom: 4px; }
+    .success-desc { font-size: 0.85rem; color: var(--text-muted); }
 
     .success-port-pill {
       font-family: var(--mono);
@@ -341,22 +292,9 @@
       letter-spacing: 0.5px;
     }
 
-    /* Footer */
-    .footer {
-      text-align: center;
-      font-size: 0.82rem;
-      color: var(--text-dim);
-      margin-top: 12px;
-    }
-
-    .footer a {
-      color: var(--purple);
-      text-decoration: none;
-    }
-
-    .footer a:hover {
-      text-decoration: underline;
-    }
+    .footer { text-align: center; font-size: 0.82rem; color: var(--text-dim); margin-top: 12px; }
+    .footer a { color: var(--purple); text-decoration: none; }
+    .footer a:hover { text-decoration: underline; }
 
     @media (max-width: 640px) {
       h1.title { font-size: 2.1rem; }
@@ -374,10 +312,20 @@
     <!-- Header Section -->
     <div class="header">
       <div class="badge-bar">
-        <div class="status-badge"><div class="pulse-dot"></div>Vampire Router v2.2.0 Active</div>
+        <div class="status-badge"><div class="pulse-dot"></div>Vampire Router v3.0.0 Active</div>
       </div>
-      <h1 class="title">🦇 Vampire Installation &amp; Guide</h1>
-      <p class="subtitle">1-command 24/7 IP routing, all-ports forwarding, and persistent tunnel manager.</p>
+      <h1 class="title">🦇 Vampire Installation &amp; Port Dashboard</h1>
+      <p class="subtitle">1-command 24/7 IP routing, Custom Port Management Dashboard (:7500), Dedicated &amp; Shared IPv4, 0&ndash;Max TCP/UDP forwarding, and live per-port traffic monitor.</p>
+    </div>
+
+    <!-- Reserved System Ports Warning -->
+    <div class="card" style="border-color: rgba(245, 158, 11, 0.5); background: linear-gradient(135deg, rgba(30, 20, 10, 0.85), rgba(28, 12, 20, 0.9)); padding: 22px 26px;">
+      <div class="card-title" style="color: #fde68a; margin-bottom: 10px; padding-bottom: 10px;"><span class="icon">⚠️</span> Reserved System Ports &mdash; Do NOT Use</div>
+      <p class="step-desc" style="color: #fed7aa; margin-bottom: 0;">
+        Never bind applications to or manually forward these two reserved Vampire system ports (automatically skipped when forwarding <code>0-65535</code>):<br>
+        &bull; <strong style="color:#fda4af;">Port <code>7500</code></strong> &mdash; Reserved for our <strong>FRP / Custom Vampire Port Management Dashboard</strong><br>
+        &bull; <strong style="color:#fda4af;">Port <code>20000</code></strong> &mdash; Reserved to <strong>run the IPv4 Routing Tunnel</strong>
+      </p>
     </div>
 
     <!-- Step 1 & 2: Installation Commands -->
@@ -385,19 +333,34 @@
       <div class="card-title"><span class="icon">🚀</span> 1-Command Installation</div>
 
       <!-- Step 1 -->
-      <div class="step-label">Step 1 &mdash; Gateway Setup</div>
-      <p class="step-desc">Run this command on your Gateway server:</p>
+      <div class="step-label">Step 1 &mdash; Gateway Setup (Prompts for Dashboard Login + Dedicated or Shared IPv4)</div>
+      <p class="step-desc">Run on your Gateway server to set your custom Dashboard username/password and choose <strong>Dedicated IPv4</strong> or <strong>Shared IPv4</strong>:</p>
       <div class="cmd-box">
         <span class="cmd-text" id="cmd-gateway">curl -sSL https://iproute.vampirenodes.in | sudo bash -s -- gateway</span>
         <button class="copy-btn" onclick="copyCode('cmd-gateway', this)">Copy</button>
       </div>
 
       <!-- Step 2 -->
-      <div class="step-label">Step 2 &mdash; Node Setup</div>
-      <p class="step-desc">Run this command on your Node server (using the IP &amp; Token generated by Step 1):</p>
+      <div class="step-label">Step 2 &mdash; Node Setup (Starts Success Page on :8080 &mdash; Leaves 80 &amp; 443 Free!)</div>
+      <p class="step-desc">Run on your Node server using the Gateway IP &amp; Token printed by Step 1 (or <code>sudo vampire admin</code>):</p>
       <div class="cmd-box">
         <span class="cmd-text" id="cmd-node">curl -sSL https://iproute.vampirenodes.in | sudo bash -s -- node --server GATEWAY_IP --token SECRET_TOKEN</span>
         <button class="copy-btn" onclick="copyCode('cmd-node', this)">Copy</button>
+      </div>
+    </div>
+
+    <!-- Custom Vampire Dashboard & Admin TUI -->
+    <div class="card">
+      <div class="card-title"><span class="icon">🖥️</span> Custom Vampire Dashboard (:7500) &amp; Shared IPv4 Admin</div>
+      <p class="step-desc">
+        Open <code>http://GATEWAY_IP:7500</code> to manage <strong>TCP &amp; UDP port forwarding</strong>, enable <strong>0&ndash;Max (<code>0-65535</code>) all-ports forwarding</strong>, allocate ports across <strong>Shared IPv4</strong> or <strong>Dedicated IPv4</strong> nodes, and <strong>watch live traffic &amp; bandwidth speed of each port</strong> in real time.
+      </p>
+      <div class="cmd-box">
+        <span class="cmd-text" id="cmd-admin">sudo vampire admin</span>
+        <button class="copy-btn" onclick="copyCode('cmd-admin', this)">Copy</button>
+      </div>
+      <div class="note-box" style="margin-bottom: 0;">
+        <strong>Gateway Hosting Admin Terminal:</strong> Run <code>sudo vampire admin</code> on your Gateway anytime to check Shared IPv4 usage, create customer Nodes, and assign allowed port ranges.
       </div>
     </div>
 
@@ -416,18 +379,6 @@
       <div class="note-box">
         <strong>Direct SSH Login:</strong> After setup, access your server anytime via:<br>
         <code>ssh root@GATEWAY_IP -p 24</code>
-      </div>
-    </div>
-
-    <!-- Port Forwarding -->
-    <div class="card">
-      <div class="card-title"><span class="icon">⚡</span> Automatic Port Forwarding (Built-in)</div>
-      <p class="step-desc">
-        <strong>Zero manual port commands required!</strong> Every port you open or listen on your Node server (e.g. Minecraft <code>25565</code>, FiveM <code>30120</code>, Web <code>80/443</code>, Palworld <code>8211</code>) is <strong>automatically forwarded to your Gateway in real-time</strong>.
-      </p>
-
-      <div class="note-box" style="margin-bottom: 0;">
-        <strong>✓ 100% Automatic:</strong> Just start your game server, website, Docker container, or database on your Node &mdash; it is instantly accessible on your Gateway IP!
       </div>
     </div>
 
@@ -452,14 +403,14 @@
       </div>
     </div>
 
-    <!-- Success Page on Port 9090 -->
+    <!-- Success Page on Port 8080 -->
     <div class="success-card">
       <div class="success-info">
-        <div class="success-badge">Verification &amp; Health</div>
-        <div class="success-title">Success Page Active</div>
-        <div class="success-desc">When your Node connects, the success test page is served on Port 9090.</div>
+        <div class="success-badge">Verification &amp; Health (80/443 Left Free!)</div>
+        <div class="success-title">Success Page Active on Port 8080</div>
+        <div class="success-desc">When your Node connects, the success page runs on Port 8080 without claiming HTTP (80) or HTTPS (443).</div>
       </div>
-      <div class="success-port-pill">http://GATEWAY_IP:9090</div>
+      <div class="success-port-pill">http://GATEWAY_IP:8080</div>
     </div>
 
     <!-- Commands Cheat Sheet -->
@@ -468,10 +419,17 @@
       <div class="cmd-grid">
         <div class="cmd-item">
           <div class="cmd-item-header">
+            <span class="cmd-code">sudo vampire admin</span>
+            <button class="copy-btn" onclick="copyText('sudo vampire admin', this)">Copy</button>
+          </div>
+          <span class="cmd-item-desc">Gateway Hosting Admin Terminal: check Shared/Dedicated IPv4 nodes &amp; assign port ranges</span>
+        </div>
+        <div class="cmd-item">
+          <div class="cmd-item-header">
             <span class="cmd-code">sudo vampire status</span>
             <button class="copy-btn" onclick="copyText('sudo vampire status', this)">Copy</button>
           </div>
-          <span class="cmd-item-desc">Check live tunnel status, active forwarded ports, and watchdog health</span>
+          <span class="cmd-item-desc">Check live tunnel status, Dashboard (:7500), IPv4 mode, and active forwarded ports</span>
         </div>
         <div class="cmd-item">
           <div class="cmd-item-header">
@@ -482,31 +440,31 @@
         </div>
         <div class="cmd-item">
           <div class="cmd-item-header">
-            <span class="cmd-code">sudo vampire add all</span>
-            <button class="copy-btn" onclick="copyText('sudo vampire add all', this)">Copy</button>
+            <span class="cmd-code">sudo vampire add 0-65535 both</span>
+            <button class="copy-btn" onclick="copyText('sudo vampire add 0-65535 both', this)">Copy</button>
           </div>
-          <span class="cmd-item-desc">Forward all 65,535 TCP and UDP ports</span>
+          <span class="cmd-item-desc">Forward 0&ndash;Max (all 65,535 TCP &amp; UDP ports, auto-protecting 7500 &amp; 20000)</span>
         </div>
         <div class="cmd-item">
           <div class="cmd-item-header">
             <span class="cmd-code">sudo vampire remove &lt;port|all&gt;</span>
             <button class="copy-btn" onclick="copyText('sudo vampire remove all', this)">Copy</button>
           </div>
-          <span class="cmd-item-desc">Stop forwarding a specific port or remove the all-ports forward rule</span>
+          <span class="cmd-item-desc">Stop forwarding a specific port or remove the 0&ndash;Max all-ports forward rule</span>
         </div>
         <div class="cmd-item">
           <div class="cmd-item-header">
             <span class="cmd-code">sudo vampire page</span>
             <button class="copy-btn" onclick="copyText('sudo vampire page', this)">Copy</button>
           </div>
-          <span class="cmd-item-desc">Start or restart the success confirmation page on Port 9090</span>
+          <span class="cmd-item-desc">Start or restart the success confirmation page on Port 8080</span>
         </div>
         <div class="cmd-item">
           <div class="cmd-item-header">
             <span class="cmd-code">sudo vampire logs</span>
             <button class="copy-btn" onclick="copyText('sudo vampire logs', this)">Copy</button>
           </div>
-          <span class="cmd-item-desc">View real-time service logs for debugging</span>
+          <span class="cmd-item-desc">View real-time service &amp; dashboard logs for debugging</span>
         </div>
       </div>
     </div>
@@ -514,8 +472,8 @@
     <!-- Footer -->
     <div class="footer">
       Powered by <a href="https://vampirenodes.in" target="_blank" rel="noopener">VampireNodes.in</a> &mdash;
-      1-Command IP Router &amp; Port Forwarding Tool &middot;
-      <a href="https://github.com/akashdevme/vampire-ip-routing" target="_blank" rel="noopener">GitHub</a>
+      1-Command IP Router &amp; Custom Port Dashboard &middot;
+      <a href="https://github.com/VampireHQ/vampire-ip-routing" target="_blank" rel="noopener">GitHub</a>
     </div>
 
   </div>

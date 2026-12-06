@@ -6,9 +6,9 @@
 # \ \_/ / (_| | | | | | | |_) |  __/| |_| | (_) \__ \ |_| | | | | (_| |
 #  \___/ \__,_|_| |_| |_|_.__/ \___| \___/ \___/|___/\__|_|_| |_|\__, |
 #                                                                  |___/
-#  VAMPIRE HOSTING v2.2.0 -- 1-COMMAND 24/7 HIGH-PERFORMANCE IP ROUTER
-#  Route and Port Forward Any Server with 24/7 Persistent Uptime
-#  GitHub: https://github.com/akashdevme/vampire-ip-routing
+#  VAMPIRE HOSTING v3.0.0 -- 1-COMMAND 24/7 HIGH-PERFORMANCE IP ROUTER
+#  Custom Vampire Dashboard (:7500), Dedicated & Shared IPv4, 0-Max TCP/UDP
+#  GitHub: https://github.com/VampireHQ/vampire-ip-routing
 # ==============================================================================
 
 set -euo pipefail
@@ -18,7 +18,9 @@ BIN_DIR="/usr/local/bin"
 FRP_VERSION="0.58.1"
 DEFAULT_BIND_PORT="20000"
 DASHBOARD_PORT="7500"
-VAMPIRE_VERSION="2.2.0"
+FRP_INTERNAL_PORT="17500"
+SUCCESS_PORT="8080"
+VAMPIRE_VERSION="3.0.0"
 INSTALL_URL="https://iproute.vampirenodes.in"
 
 RED='\033[0;31m'
@@ -38,16 +40,36 @@ banner() {
    \ V / _` | '_ ` _ \| '_ \ | '__/ _ \ | '_ \| |/ _ \/ __| __| | '_ \ / _` |
     | | (_| | | | | | | |_) | | | |  __/ | | | | | (_) \__ \ |_| | | | | (_| |
     |_|\__,_|_| |_| |_| .__/|_|_|  \___| |_| |_|_|\___/|___/\__|_|_| |_|\__, |
-                       |_|   24/7 IP ROUTER v2.2                          |___/
+                       |_|   24/7 IP ROUTER v3.0                          |___/
 BANNER
-  echo -e "${CYAN}  1-Command 24/7 IP Router & Port Forwarding Tool  |  vampirenodes.in${NC}"
+  echo -e "${CYAN}  Custom Vampire Dashboard (:7500)  |  Dedicated & Shared IPv4  |  vampirenodes.in${NC}"
   echo -e "================================================================================\n"
+}
+
+print_reserved_warning() {
+  echo -e "${YELLOW}${BOLD}  ⚠️  IMPORTANT — RESERVED SYSTEM PORTS (DO NOT USE FOR APPS/FORWARDING):${NC}"
+  echo -e "     ${RED}${BOLD}* Port 7500${NC}  — Reserved for our FRP / Vampire Port Management Dashboard"
+  echo -e "     ${RED}${BOLD}* Port 20000${NC} — Reserved to run the IPv4 Routing Tunnel"
 }
 
 log_info()  { echo -e "${GREEN}[OK]${NC} $*"; }
 log_warn()  { echo -e "${YELLOW}[!!]${NC} $*"; }
 log_error() { echo -e "${RED}[XX]${NC} $*" >&2; }
 log_step()  { echo -e "${CYAN}[->]${NC} $*"; }
+
+tty_read() {
+  local prompt="$1" varname="$2" secret="${3:-false}"
+  local val=""
+  if [ -e /dev/tty ]; then
+    if [ "$secret" = "true" ]; then
+      read -rs -p "$prompt" val </dev/tty 2>/dev/null || true
+      echo "" >/dev/tty 2>/dev/null || echo ""
+    else
+      read -r -p "$prompt" val </dev/tty 2>/dev/null || true
+    fi
+  fi
+  printf -v "$varname" '%s' "$val"
+}
 
 check_root() {
   if [ "$EUID" -ne 0 ]; then
@@ -74,26 +96,26 @@ detect_public_ip() {
 }
 
 install_dependencies() {
-  mkdir -p "$BIN_DIR" "$VAMPIRE_DIR"
+  mkdir -p "$BIN_DIR" "$VAMPIRE_DIR" "$VAMPIRE_DIR/dashboard"
   log_step "Installing system dependencies..."
   if command -v apt-get >/dev/null 2>&1; then
     DEBIAN_FRONTEND=noninteractive apt-get update -qq >/dev/null 2>&1 || true
     DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
-      curl wget tar openssl python3 jq net-tools >/dev/null 2>&1 || true
+      curl wget tar openssl python3 jq net-tools iproute2 >/dev/null 2>&1 || true
   elif command -v yum >/dev/null 2>&1; then
-    yum install -y -q curl wget tar openssl python3 jq net-tools >/dev/null 2>&1 || true
+    yum install -y -q curl wget tar openssl python3 jq net-tools iproute >/dev/null 2>&1 || true
   elif command -v apk >/dev/null 2>&1; then
-    apk add --quiet curl wget tar openssl python3 jq net-tools >/dev/null 2>&1 || true
+    apk add --quiet curl wget tar openssl python3 jq net-tools iproute2 >/dev/null 2>&1 || true
   fi
 }
 
-download_frp() {
+download_engine() {
   local mode="$1"
   if [ -f "$BIN_DIR/$mode" ]; then
-    log_info "Core engine ${mode} already installed."
+    log_info "Tunnel binary ${mode} already installed."
     return 0
   fi
-  log_step "Downloading Vampire Core Engine (${mode} v${FRP_VERSION})..."
+  log_step "Downloading Vampire Tunnel Engine (${mode} v${FRP_VERSION})..."
   local arch; arch=$(detect_arch)
   local tmp_dir; tmp_dir=$(mktemp -d)
   local url="https://github.com/fatedier/frp/releases/download/v${FRP_VERSION}/frp_${FRP_VERSION}_linux_${arch}.tar.gz"
@@ -112,8 +134,8 @@ download_frp() {
 }
 
 install_vampire_cmd() {
-  log_step "Updating vampire command in $BIN_DIR/vampire..."
-  if [ -f "$0" ] && [ "$0" != "$BIN_DIR/vampire" ]; then
+  log_step "Updating vampire CLI in $BIN_DIR/vampire..."
+  if [ -f "$0" ] && [ "$0" != "$BIN_DIR/vampire" ] && head -n 5 "$0" 2>/dev/null | grep -q "bash"; then
     cp -f "$0" "$BIN_DIR/vampire" 2>/dev/null || true
   else
     curl -sSL "$INSTALL_URL" -o "$BIN_DIR/vampire" 2>/dev/null || true
@@ -122,7 +144,2489 @@ install_vampire_cmd() {
 }
 
 # ==============================================================================
-# WATCHDOG
+# DEPLOY EMBEDDED VAMPIRE DASHBOARD (:7500) & NODE AGENT
+# ==============================================================================
+deploy_dashboard_files() {
+  mkdir -p "$VAMPIRE_DIR/dashboard"
+  cat > "$VAMPIRE_DIR/dashboard/vampire_dashboard.py" << 'VAMPIRE_DASH_PY_EOF'
+#!/usr/bin/env python3
+"""
+Vampire Custom Port Management & Traffic Dashboard (Port 7500)
+==============================================================
+- Replaces default FRP Web UI with a multi-feature Vampire Dashboard.
+- Supports TCP, UDP, and TCP+UDP port forwarding (single, mapped, range, and 0-Max 0-65535).
+- Live per-port and per-node traffic & bandwidth speed monitoring.
+- Enforces Dedicated IPv4 vs Shared IPv4 node port allocations (including FRP httpPlugin hook).
+- Protects reserved system ports:
+    * 7500  -> Vampire FRP / Port Management Dashboard
+    * 20000 -> IPv4 Routing Tunnel Engine
+"""
+
+import base64
+import hashlib
+import hmac
+import http.cookies
+import json
+import os
+import re
+import secrets
+import socketserver
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+VAMPIRE_DIR = os.environ.get("VAMPIRE_DIR", "/etc/vampire")
+STATE_FILE = os.path.join(VAMPIRE_DIR, "state.json")
+INTERNAL_KEY_FILE = os.path.join(VAMPIRE_DIR, "internal.key")
+
+RESERVED_PORTS = {
+    7500: "Reserved for our FRP / Vampire Dashboard",
+    20000: "Reserved to run the IPv4 Routing Tunnel",
+}
+INTERNAL_SKIP_PORTS = {7500, 20000, 17400, 17500}
+MAX_DIRECT_EXPAND = 500
+
+STATE_LOCK = threading.RLock()
+SESSIONS = {}  # token -> {"role": "admin"|"node", "node_id": str|None, "exp": float}
+
+TRAFFIC_LOCK = threading.RLock()
+PROXY_TRAFFIC = {}  # key "node_id:port:proto" -> dict
+NODE_TRAFFIC = {}   # node_id -> dict
+GLOBAL_TRAFFIC = {
+    "total_in": 0,
+    "total_out": 0,
+    "in_bps": 0.0,
+    "out_bps": 0.0,
+    "active_conns": 0,
+    "online_proxies": 0,
+    "frps_online": False,
+    "history": [],  # [{"ts": int, "in_bps": float, "out_bps": float}]
+}
+_PREV_SAMPLES = {}  # raw_proxy_name -> (ts, in_bytes, out_bytes, base_offset_in, base_offset_out)
+
+
+# ==============================================================================
+# PORT PARSING & VALIDATION
+# ==============================================================================
+def parse_port_ranges(spec, reject_explicit_reserved=True):
+    """
+    Parse a port specification like:
+      "25565", "80,443,30000-30050", "0-65535", "0-max", "all"
+    Returns: (ranges_list_of_tuples, skipped_reserved_list, is_all_max)
+    Raises ValueError on invalid input or explicit reserved port usage.
+    """
+    if spec is None:
+        raise ValueError("Port specification is required.")
+    raw = str(spec).strip().lower()
+    if not raw:
+        raise ValueError("Port specification cannot be empty.")
+
+    if raw in ("all", "0-max", "1-max", "0-65535", "1-65535", "*"):
+        return [(1, 65535)], [7500, 20000], True
+
+    ranges = []
+    skipped = set()
+    is_all = False
+
+    for part in raw.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        if part in ("all", "0-max", "1-max", "*"):
+            ranges.append((1, 65535))
+            skipped.update([7500, 20000])
+            is_all = True
+            continue
+
+        m_range = re.match(r"^(\d+)\s*-\s*(max|\d+)$", part)
+        if m_range:
+            start = int(m_range.group(1))
+            end = 65535 if m_range.group(2) == "max" else int(m_range.group(2))
+            if start < 0 or end > 65535 or start > end:
+                raise ValueError(f"Invalid port range '{part}' (valid: 0-65535).")
+            if start == 0 and end == 0:
+                raise ValueError("Port 0 alone cannot be bound; use 0-65535 (0-Max) for all ports.")
+            eff_start = 1 if start == 0 else start
+            if eff_start == 1 and end == 65535:
+                is_all = True
+            if eff_start == end and eff_start in RESERVED_PORTS:
+                if reject_explicit_reserved:
+                    raise ValueError(f"WARNING: Port {eff_start} cannot be used — {RESERVED_PORTS[eff_start]}!")
+                skipped.add(eff_start)
+                continue
+            for rp in sorted(RESERVED_PORTS.keys()):
+                if eff_start <= rp <= end:
+                    skipped.add(rp)
+            ranges.append((eff_start, end))
+        elif re.match(r"^\d+$", part):
+            p = int(part)
+            if p == 0:
+                ranges.append((1, 65535))
+                skipped.update([7500, 20000])
+                is_all = True
+                continue
+            if p < 1 or p > 65535:
+                raise ValueError(f"Port {p} out of range (1-65535).")
+            if p in RESERVED_PORTS:
+                if reject_explicit_reserved:
+                    raise ValueError(f"WARNING: Port {p} cannot be used — {RESERVED_PORTS[p]}!")
+                skipped.add(p)
+                continue
+            ranges.append((p, p))
+        else:
+            raise ValueError(f"Invalid port format '{part}'. Use e.g. 25565, 30000-30050, or 0-65535.")
+
+    if not ranges:
+        raise ValueError("No valid ports specified.")
+
+    # Merge overlapping/adjacent ranges
+    ranges.sort()
+    merged = [ranges[0]]
+    for cur_s, cur_e in ranges[1:]:
+        prev_s, prev_e = merged[-1]
+        if cur_s <= prev_e + 1:
+            merged[-1] = (prev_s, max(prev_e, cur_e))
+        else:
+            merged.append((cur_s, cur_e))
+
+    if merged == [(1, 65535)]:
+        is_all = True
+
+    return merged, sorted(skipped), is_all
+
+
+def port_in_ranges(port, ranges):
+    if port in RESERVED_PORTS:
+        return False
+    for s, e in ranges:
+        if s <= port <= e:
+            return True
+    return False
+
+
+def ranges_overlap(r1, r2):
+    """Return list of overlapping sample ports (excluding reserved) between two range lists."""
+    conflicts = []
+    for s1, e1 in r1:
+        for s2, e2 in r2:
+            s = max(s1, s2)
+            e = min(e1, e2)
+            if s <= e:
+                for p in range(s, min(e + 1, s + 10)):
+                    if p not in RESERVED_PORTS:
+                        conflicts.append(p)
+                if len(conflicts) >= 5:
+                    return conflicts
+    return conflicts
+
+
+def count_ports_in_ranges(ranges):
+    total = 0
+    for s, e in ranges:
+        cnt = e - s + 1
+        for rp in RESERVED_PORTS:
+            if s <= rp <= e:
+                cnt -= 1
+        total += max(0, cnt)
+    return total
+
+
+# ==============================================================================
+# PASSWORD & AUTH HELPERS
+# ==============================================================================
+def hash_password(password, salt=None):
+    if not salt:
+        salt = secrets.token_hex(16)
+    dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("utf-8"), 100_000)
+    return salt, dk.hex()
+
+
+def verify_password(password, salt, expected_hash):
+    _, calc = hash_password(password, salt)
+    return hmac.compare_digest(calc, expected_hash)
+
+
+def ensure_internal_key():
+    os.makedirs(VAMPIRE_DIR, exist_ok=True)
+    if os.path.exists(INTERNAL_KEY_FILE):
+        with open(INTERNAL_KEY_FILE, "r", encoding="utf-8") as f:
+            k = f.read().strip()
+            if k:
+                return k
+    k = secrets.token_hex(24)
+    with open(INTERNAL_KEY_FILE, "w", encoding="utf-8") as f:
+        f.write(k)
+    try:
+        os.chmod(INTERNAL_KEY_FILE, 0o600)
+    except OSError:
+        pass
+    return k
+
+
+# ==============================================================================
+# STATE MANAGEMENT
+# ==============================================================================
+def default_state():
+    salt, phash = hash_password("vampire123")
+    default_token = secrets.token_hex(16)
+    return {
+        "gateway": {
+            "public_ip": "127.0.0.1",
+            "mode": "dedicated",  # "dedicated" | "shared"
+            "bind_port": 20000,
+            "dashboard_port": 7500,
+            "success_port": 8080,
+            "frp_internal_port": 17500,
+            "frp_internal_pass": secrets.token_hex(12),
+            "frp_master_token": secrets.token_hex(16),
+            "admin_user": "admin",
+            "admin_salt": salt,
+            "admin_pass_hash": phash,
+            "install_url": "https://iproute.vampirenodes.in",
+            "created_at": time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime()),
+        },
+        "nodes": {
+            "primary": {
+                "id": "primary",
+                "name": "Primary Node",
+                "token": default_token,
+                "assigned_ports": "0-65535",
+                "auto_forward": True,
+                "last_seen": 0,
+                "client_ip": "",
+                "hostname": "",
+                "listening_ports": [],
+                "created_at": time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime()),
+            }
+        },
+        "rules": [
+            {
+                "id": "rule-success-8080",
+                "node_id": "primary",
+                "name": "Success Verification Page",
+                "proto": "tcp",
+                "mode": "single",
+                "ports": "8080",
+                "local_ip": "127.0.0.1",
+                "local_port": 8080,
+                "enabled": True,
+                "created_at": time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime()),
+            }
+        ],
+    }
+
+
+def load_state():
+    with STATE_LOCK:
+        os.makedirs(VAMPIRE_DIR, exist_ok=True)
+        if not os.path.exists(STATE_FILE):
+            st = default_state()
+            save_state(st)
+            return st
+        try:
+            with open(STATE_FILE, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            st = default_state()
+            save_state(st)
+            return st
+
+
+def save_state(state):
+    with STATE_LOCK:
+        os.makedirs(VAMPIRE_DIR, exist_ok=True)
+        tmp = STATE_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(state, f, indent=2)
+        os.replace(tmp, STATE_FILE)
+        try:
+            os.chmod(STATE_FILE, 0o600)
+        except OSError:
+            pass
+
+
+def find_node_by_token(state, token):
+    if not token:
+        return None
+    for node in state.get("nodes", {}).values():
+        if hmac.compare_digest(str(node.get("token", "")), str(token)):
+            return node
+    return None
+
+
+def build_desired_proxies_for_node(state, node):
+    """
+    Compute the exact list of proxy dicts for `frpc.toml` on `node`.
+    Respects:
+      - Gateway mode (dedicated vs shared)
+      - Node assigned_ports
+      - Reserved system ports (7500, 20000)
+      - Single / mapped / range / 0-Max (0-65535) rules + auto_forward listening sockets
+    """
+    gw_mode = state["gateway"].get("mode", "dedicated")
+    node_id = node["id"]
+    assigned_spec = "0-65535" if gw_mode == "dedicated" else node.get("assigned_ports", "")
+    if not assigned_spec.strip():
+        return []
+
+    try:
+        allowed_ranges, _, _ = parse_port_ranges(assigned_spec, reject_explicit_reserved=False)
+    except ValueError:
+        return []
+
+    listening = node.get("listening_ports", []) or []
+    listening_tcp = {int(x["port"]) for x in listening if x.get("proto") == "tcp" and "port" in x}
+    listening_udp = {int(x["port"]) for x in listening if x.get("proto") == "udp" and "port" in x}
+
+    proxies = {}  # (remote_port, proto) -> dict
+
+    def add_proxy(rport, proto, lip="127.0.0.1", lport=None, label=None):
+        if rport in INTERNAL_SKIP_PORTS or rport < 1 or rport > 65535:
+            return
+        if not port_in_ranges(rport, allowed_ranges):
+            return
+        if (rport, proto) in proxies:
+            return
+        actual_lport = lport if lport else rport
+        pname = label or f"port-{rport}-{proto}"
+        proxies[(rport, proto)] = {
+            "name": pname,
+            "type": proto,
+            "localIP": lip or "127.0.0.1",
+            "localPort": int(actual_lport),
+            "remotePort": int(rport),
+        }
+
+    # 1. Process explicit rules for this node
+    for rule in state.get("rules", []):
+        if rule.get("node_id") != node_id or not rule.get("enabled", True):
+            continue
+        proto_mode = rule.get("proto", "both").lower()
+        protos = ["tcp", "udp"] if proto_mode == "both" else [proto_mode]
+        lip = rule.get("local_ip") or "127.0.0.1"
+        spec = rule.get("ports", "")
+
+        try:
+            r_ranges, _, r_is_all = parse_port_ranges(spec, reject_explicit_reserved=False)
+        except ValueError:
+            continue
+
+        total_ports = count_ports_in_ranges(r_ranges)
+
+        if len(r_ranges) == 1 and r_ranges[0][0] == r_ranges[0][1] and not r_is_all:
+            rport = r_ranges[0][0]
+            lport = int(rule.get("local_port") or rport)
+            for pr in protos:
+                add_proxy(rport, pr, lip, lport, f"port-{rport}-{pr}")
+        elif total_ports <= MAX_DIRECT_EXPAND and not r_is_all:
+            # Materialize every port in the range directly
+            for s, e in r_ranges:
+                for p in range(s, e + 1):
+                    for pr in protos:
+                        add_proxy(p, pr, lip, p, f"port-{p}-{pr}")
+        else:
+            # 0-Max (0-65535) or large range (>500 ports):
+            # Bind all active listening sockets in range immediately so FRP stays fast & lightweight
+            for pr in protos:
+                active_set = listening_tcp if pr == "tcp" else listening_udp
+                for p in sorted(active_set):
+                    if port_in_ranges(p, r_ranges):
+                        add_proxy(p, pr, lip, p, f"port-{p}-{pr}")
+
+    # 2. If node has auto_forward enabled, also auto-forward active listening ports within allowed_ranges
+    if node.get("auto_forward", False):
+        for p in sorted(listening_tcp):
+            add_proxy(p, "tcp", "127.0.0.1", p, f"port-{p}-tcp")
+        for p in sorted(listening_udp):
+            add_proxy(p, "udp", "127.0.0.1", p, f"port-{p}-udp")
+
+    return [proxies[k] for k in sorted(proxies.keys())]
+
+
+# ==============================================================================
+# LIVE TRAFFIC MONITOR (POLLS INTERNAL FRPS API ON 127.0.0.1:17500)
+# ==============================================================================
+def fetch_frps_json(state, path):
+    gw = state["gateway"]
+    port = gw.get("frp_internal_port", 17500)
+    pw = gw.get("frp_internal_pass", "")
+    url = f"http://127.0.0.1:{port}{path}"
+    req = urllib.request.Request(url)
+    auth_raw = f"vampire_internal:{pw}".encode("utf-8")
+    req.add_header("Authorization", "Basic " + base64.b64encode(auth_raw).decode("ascii"))
+    with urllib.request.urlopen(req, timeout=2.0) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def traffic_collector_loop():
+    while True:
+        try:
+            state = load_state()
+            now = time.time()
+            tcp_data = fetch_frps_json(state, "/api/proxy/tcp")
+            udp_data = fetch_frps_json(state, "/api/proxy/udp")
+
+            new_proxy_map = {}
+            new_node_map = {
+                nid: {"traffic_in": 0, "traffic_out": 0, "in_bps": 0.0, "out_bps": 0.0, "conns": 0, "online_proxies": 0}
+                for nid in state.get("nodes", {})
+            }
+            tot_in = 0
+            tot_out = 0
+            tot_in_bps = 0.0
+            tot_out_bps = 0.0
+            tot_conns = 0
+            online_cnt = 0
+
+            for proto, payload in (("tcp", tcp_data), ("udp", udp_data)):
+                for item in (payload or {}).get("proxies", []) or []:
+                    raw_name = item.get("name", "")
+                    if "." in raw_name:
+                        nid, short_name = raw_name.split(".", 1)
+                    else:
+                        nid, short_name = "primary", raw_name
+
+                    conf = item.get("conf") or {}
+                    rport = conf.get("remotePort") or conf.get("remote_port") or 0
+                    if not rport:
+                        m = re.search(r"port-(\d+)-", short_name)
+                        if m:
+                            rport = int(m.group(1))
+                    rport = int(rport or 0)
+
+                    cur_in = int(item.get("todayTrafficIn") or 0)
+                    cur_out = int(item.get("todayTrafficOut") or 0)
+                    conns = int(item.get("curConns") or 0)
+                    status = item.get("status") or "offline"
+
+                    prev = _PREV_SAMPLES.get(raw_name)
+                    if prev is None:
+                        in_bps, out_bps = 0.0, 0.0
+                        base_in, base_out = 0, 0
+                    else:
+                        p_ts, p_in, p_out, base_in, base_out = prev
+                        dt = max(0.2, now - p_ts)
+                        if cur_in < p_in:
+                            base_in += p_in
+                            in_bps = cur_in / dt
+                        else:
+                            in_bps = (cur_in - p_in) / dt
+                        if cur_out < p_out:
+                            base_out += p_out
+                            out_bps = cur_out / dt
+                        else:
+                            out_bps = (cur_out - p_out) / dt
+
+                    _PREV_SAMPLES[raw_name] = (now, cur_in, cur_out, base_in, base_out)
+                    cum_in = base_in + cur_in
+                    cum_out = base_out + cur_out
+
+                    key = f"{nid}:{rport}:{proto}"
+                    new_proxy_map[key] = {
+                        "key": key,
+                        "node_id": nid,
+                        "name": short_name,
+                        "port": rport,
+                        "proto": proto,
+                        "status": status,
+                        "conns": conns,
+                        "traffic_in": cum_in,
+                        "traffic_out": cum_out,
+                        "in_bps": round(in_bps, 1),
+                        "out_bps": round(out_bps, 1),
+                        "last_start": item.get("lastStartTime", ""),
+                    }
+
+                    if nid not in new_node_map:
+                        new_node_map[nid] = {"traffic_in": 0, "traffic_out": 0, "in_bps": 0.0, "out_bps": 0.0, "conns": 0, "online_proxies": 0}
+                    nm = new_node_map[nid]
+                    nm["traffic_in"] += cum_in
+                    nm["traffic_out"] += cum_out
+                    nm["in_bps"] = round(nm["in_bps"] + in_bps, 1)
+                    nm["out_bps"] = round(nm["out_bps"] + out_bps, 1)
+                    nm["conns"] += conns
+                    if status == "online":
+                        nm["online_proxies"] += 1
+                        online_cnt += 1
+
+                    tot_in += cum_in
+                    tot_out += cum_out
+                    tot_in_bps += in_bps
+                    tot_out_bps += out_bps
+                    tot_conns += conns
+
+            with TRAFFIC_LOCK:
+                PROXY_TRAFFIC.clear()
+                PROXY_TRAFFIC.update(new_proxy_map)
+                NODE_TRAFFIC.clear()
+                NODE_TRAFFIC.update(new_node_map)
+                GLOBAL_TRAFFIC["total_in"] = tot_in
+                GLOBAL_TRAFFIC["total_out"] = tot_out
+                GLOBAL_TRAFFIC["in_bps"] = round(tot_in_bps, 1)
+                GLOBAL_TRAFFIC["out_bps"] = round(tot_out_bps, 1)
+                GLOBAL_TRAFFIC["active_conns"] = tot_conns
+                GLOBAL_TRAFFIC["online_proxies"] = online_cnt
+                GLOBAL_TRAFFIC["frps_online"] = True
+                hist = GLOBAL_TRAFFIC["history"]
+                hist.append({"ts": int(now), "in_bps": round(tot_in_bps, 1), "out_bps": round(tot_out_bps, 1)})
+                if len(hist) > 60:
+                    del hist[:-60]
+        except Exception:
+            with TRAFFIC_LOCK:
+                GLOBAL_TRAFFIC["frps_online"] = False
+                GLOBAL_TRAFFIC["in_bps"] = 0.0
+                GLOBAL_TRAFFIC["out_bps"] = 0.0
+
+        time.sleep(1.5)
+
+
+# ==============================================================================
+# EMBEDDED VAMPIRE DASHBOARD FRONTEND (SPA)
+# ==============================================================================
+DASHBOARD_HTML = r"""<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Vampire Dashboard — Port Management &amp; Live Traffic</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    :root {
+      --bg: #07070c;
+      --bg2: #0d0d17;
+      --card: rgba(15, 15, 26, 0.94);
+      --border: rgba(168, 85, 247, 0.24);
+      --border-h: rgba(168, 85, 247, 0.55);
+      --purple: #a855f7;
+      --purple-d: #7e22ce;
+      --crimson: #f43f5e;
+      --cyan: #06b6d4;
+      --green: #22c55e;
+      --amber: #f59e0b;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --dim: #64748b;
+      --mono: 'JetBrains Mono', monospace;
+    }
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: 'Outfit', sans-serif;
+      min-height: 100vh;
+      line-height: 1.5;
+      overflow-x: hidden;
+    }
+    body::before {
+      content: "";
+      position: fixed;
+      top: -220px; left: 50%;
+      transform: translateX(-50%);
+      width: 1100px; height: 700px;
+      background: radial-gradient(ellipse at 50% 20%, rgba(168,85,247,0.18) 0%, rgba(244,63,94,0.08) 45%, transparent 70%);
+      pointer-events: none; z-index: 0;
+    }
+    .wrap { position: relative; z-index: 1; max-width: 1240px; margin: 0 auto; padding: 24px 18px 70px; }
+
+    /* Reserved Port Warning Banner */
+    .warn-banner {
+      background: linear-gradient(90deg, rgba(245,158,11,0.14), rgba(244,63,94,0.13));
+      border: 1px solid rgba(245,158,11,0.5);
+      border-radius: 16px;
+      padding: 14px 20px;
+      margin-bottom: 20px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      flex-wrap: wrap;
+      box-shadow: 0 10px 30px -10px rgba(245,158,11,0.2);
+    }
+    .warn-left { display: flex; align-items: center; gap: 12px; }
+    .warn-icon {
+      width: 38px; height: 38px; border-radius: 10px;
+      background: rgba(245,158,11,0.2); border: 1px solid rgba(245,158,11,0.5);
+      display: flex; align-items: center; justify-content: center;
+      font-size: 1.25rem; flex-shrink: 0;
+    }
+    .warn-title { font-weight: 700; color: #fde68a; font-size: 0.95rem; }
+    .warn-sub { font-size: 0.84rem; color: #fed7aa; }
+    .warn-pills { display: flex; gap: 8px; flex-wrap: wrap; }
+    .warn-pill {
+      font-family: var(--mono); font-size: 0.78rem; font-weight: 700;
+      padding: 6px 12px; border-radius: 999px;
+      background: rgba(0,0,0,0.45); border: 1px solid rgba(244,63,94,0.5); color: #fda4af;
+    }
+
+    /* Login View */
+    #login-view {
+      max-width: 450px; margin: 55px auto;
+      background: var(--card); border: 1px solid var(--border);
+      border-radius: 24px; padding: 36px 32px;
+      box-shadow: 0 30px 70px -15px rgba(0,0,0,0.85);
+    }
+    .brand { text-align: center; margin-bottom: 24px; }
+    .brand h1 {
+      font-size: 2rem; font-weight: 800;
+      background: linear-gradient(135deg, #fff 20%, #c084fc 65%, #f43f5e 100%);
+      -webkit-background-clip: text; -webkit-text-fill-color: transparent;
+    }
+    .brand p { color: var(--muted); font-size: 0.9rem; margin-top: 4px; }
+    .auth-tabs {
+      display: grid; grid-template-columns: 1fr 1fr; gap: 6px;
+      background: #05050a; padding: 5px; border-radius: 12px;
+      border: 1px solid rgba(255,255,255,0.07); margin-bottom: 20px;
+    }
+    .auth-tab {
+      background: transparent; border: none; color: var(--muted);
+      padding: 8px; border-radius: 9px; font-family: inherit;
+      font-weight: 600; font-size: 0.85rem; cursor: pointer;
+    }
+    .auth-tab.active { background: var(--purple-d); color: #fff; }
+
+    /* Topbar */
+    .topbar {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 16px; flex-wrap: wrap; margin-bottom: 22px;
+      background: var(--card); border: 1px solid var(--border);
+      padding: 16px 22px; border-radius: 20px;
+    }
+    .topbar-left { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+    .topbar-title {
+      font-size: 1.45rem; font-weight: 800;
+      background: linear-gradient(135deg, #fff 25%, #c084fc 75%, #38bdf8 100%);
+      -webkit-background-clip: text; -webkit-text-fill-color: transparent;
+    }
+    .badge {
+      display: inline-flex; align-items: center; gap: 7px;
+      padding: 5px 12px; border-radius: 999px; font-size: 0.76rem;
+      font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px;
+    }
+    .badge-green { background: rgba(34,197,94,0.15); border: 1px solid rgba(34,197,94,0.4); color: #4ade80; }
+    .badge-purple { background: rgba(168,85,247,0.16); border: 1px solid rgba(168,85,247,0.42); color: #d8b4fe; }
+    .badge-cyan { background: rgba(6,182,212,0.15); border: 1px solid rgba(6,182,212,0.4); color: #67e8f9; }
+    .badge-red { background: rgba(244,63,94,0.16); border: 1px solid rgba(244,63,94,0.4); color: #fda4af; }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; box-shadow: 0 0 8px currentColor; }
+
+    /* Stats Grid */
+    .stats-grid {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 14px; margin-bottom: 22px;
+    }
+    .stat-card {
+      background: var(--card); border: 1px solid var(--border);
+      border-radius: 18px; padding: 18px 20px;
+    }
+    .stat-label { font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.6px; color: var(--muted); font-weight: 600; }
+    .stat-val { font-family: var(--mono); font-size: 1.55rem; font-weight: 700; margin-top: 6px; color: #fff; }
+    .stat-sub { font-size: 0.8rem; color: var(--dim); margin-top: 4px; font-family: var(--mono); }
+
+    /* Navigation Tabs */
+    .nav-tabs { display: flex; gap: 10px; margin-bottom: 20px; flex-wrap: wrap; }
+    .nav-btn {
+      background: rgba(15,15,26,0.85); border: 1px solid var(--border);
+      color: var(--muted); padding: 10px 20px; border-radius: 12px;
+      font-family: inherit; font-size: 0.92rem; font-weight: 600; cursor: pointer;
+      transition: all 0.2s;
+    }
+    .nav-btn:hover { border-color: var(--border-h); color: #fff; }
+    .nav-btn.active { background: var(--purple-d); border-color: var(--purple); color: #fff; box-shadow: 0 6px 20px rgba(126,34,206,0.45); }
+
+    /* Cards & Forms */
+    .card {
+      background: var(--card); border: 1px solid var(--border);
+      border-radius: 20px; padding: 24px; margin-bottom: 20px;
+    }
+    .card-header {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 12px; flex-wrap: wrap; margin-bottom: 18px;
+      padding-bottom: 12px; border-bottom: 1px solid rgba(255,255,255,0.07);
+    }
+    .card-title { font-size: 1.15rem; font-weight: 700; color: #fff; }
+    .form-grid {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+      gap: 12px; align-items: end;
+    }
+    .field { display: flex; flex-direction: column; gap: 6px; }
+    .field label { font-size: 0.78rem; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.5px; }
+    input, select {
+      background: #05050b; border: 1px solid rgba(168,85,247,0.28);
+      color: #fff; padding: 10px 13px; border-radius: 10px;
+      font-family: inherit; font-size: 0.9rem; outline: none; width: 100%;
+    }
+    input:focus, select:focus { border-color: var(--purple); box-shadow: 0 0 0 3px rgba(168,85,247,0.18); }
+    .mono-input { font-family: var(--mono); font-size: 0.86rem; }
+
+    .btn {
+      background: var(--purple-d); color: #fff; border: none;
+      padding: 10px 18px; border-radius: 10px; font-family: inherit;
+      font-weight: 600; font-size: 0.88rem; cursor: pointer;
+      transition: all 0.18s; display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+    }
+    .btn:hover { background: var(--purple); transform: translateY(-1px); }
+    .btn-green { background: #15803d; }
+    .btn-green:hover { background: #16a34a; }
+    .btn-crimson { background: rgba(244,63,94,0.18); border: 1px solid rgba(244,63,94,0.45); color: #fda4af; }
+    .btn-crimson:hover { background: #e11d48; color: #fff; }
+    .btn-outline { background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.14); color: #e2e8f0; }
+    .btn-outline:hover { background: rgba(168,85,247,0.16); border-color: var(--purple); }
+    .btn-sm { padding: 6px 12px; font-size: 0.78rem; border-radius: 8px; }
+
+    /* Quick 0-Max Bar */
+    .quick-bar {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 12px; flex-wrap: wrap;
+      background: rgba(168,85,247,0.08); border: 1px solid rgba(168,85,247,0.28);
+      border-radius: 14px; padding: 14px 18px; margin-bottom: 18px;
+    }
+    .quick-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+
+    /* Tables */
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
+    th {
+      text-align: left; padding: 11px 12px; color: var(--muted);
+      font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.6px;
+      border-bottom: 1px solid rgba(255,255,255,0.08);
+    }
+    td { padding: 12px; border-bottom: 1px solid rgba(255,255,255,0.05); vertical-align: middle; }
+    tr:hover td { background: rgba(255,255,255,0.02); }
+    .mono { font-family: var(--mono); }
+
+    /* Bandwidth SVG Chart */
+    .chart-box {
+      background: #05050b; border: 1px solid rgba(168,85,247,0.2);
+      border-radius: 14px; padding: 14px; height: 155px; position: relative;
+    }
+    .chart-legend {
+      display: flex; gap: 18px; font-size: 0.8rem; color: var(--muted); margin-bottom: 6px;
+    }
+    .alert-msg {
+      padding: 11px 15px; border-radius: 10px; font-size: 0.86rem; margin-bottom: 14px; display: none;
+    }
+    .alert-err { background: rgba(244,63,94,0.16); border: 1px solid rgba(244,63,94,0.5); color: #fecdd3; display: block; }
+    .alert-ok { background: rgba(34,197,94,0.15); border: 1px solid rgba(34,197,94,0.45); color: #bbf7d0; display: block; }
+
+    .cmd-snippet {
+      background: #040409; border: 1px solid rgba(168,85,247,0.3);
+      border-radius: 10px; padding: 10px 12px; font-family: var(--mono);
+      font-size: 0.78rem; color: #e2e8f0; word-break: break-all; margin-top: 8px;
+    }
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <!-- ALWAYS-VISIBLE WARNING SIGN FOR PORTS 7500 & 20000 -->
+    <div class="warn-banner">
+      <div class="warn-left">
+        <div class="warn-icon">⚠️</div>
+        <div>
+          <div class="warn-title">Reserved Vampire System Ports &mdash; Do NOT Forward or Bind Apps to These Ports</div>
+          <div class="warn-sub">When forwarding single ports or <strong>0&ndash;Max (0&ndash;65535)</strong> ranges on TCP/UDP, these two ports are protected automatically:</div>
+        </div>
+      </div>
+      <div class="warn-pills">
+        <span class="warn-pill">🚫 Port 7500 &mdash; Vampire FRP / Dashboard</span>
+        <span class="warn-pill">🚫 Port 20000 &mdash; IPv4 Routing Tunnel</span>
+      </div>
+    </div>
+
+    <!-- LOGIN VIEW -->
+    <div id="login-view" class="hidden">
+      <div class="brand">
+        <h1>🦇 Vampire Dashboard</h1>
+        <p>Port Management, 0&ndash;Max TCP/UDP Routing &amp; Live Traffic</p>
+      </div>
+      <div class="auth-tabs">
+        <button class="auth-tab active" id="tab-admin-login" onclick="setAuthMode('admin')">Hosting Admin</button>
+        <button class="auth-tab" id="tab-node-login" onclick="setAuthMode('node')">Node Token</button>
+      </div>
+      <div id="login-err" class="alert-msg"></div>
+      <form onsubmit="doLogin(event)">
+        <div id="admin-login-fields">
+          <div class="field" style="margin-bottom:14px;">
+            <label>Dashboard Username</label>
+            <input type="text" id="login-user" autocomplete="username" placeholder="Enter gateway username">
+          </div>
+          <div class="field" style="margin-bottom:18px;">
+            <label>Dashboard Password</label>
+            <input type="password" id="login-pass" autocomplete="current-password" placeholder="Enter gateway password">
+          </div>
+        </div>
+        <div id="node-login-fields" class="hidden">
+          <div class="field" style="margin-bottom:18px;">
+            <label>Node Secret Token</label>
+            <input type="password" id="login-token" class="mono-input" placeholder="Paste your Node Token">
+          </div>
+        </div>
+        <button type="submit" class="btn" style="width:100%; padding:12px;">Sign In to Vampire Dashboard</button>
+      </form>
+    </div>
+
+    <!-- MAIN APP VIEW -->
+    <div id="app-view" class="hidden">
+      <div class="topbar">
+        <div class="topbar-left">
+          <span class="topbar-title">🦇 Vampire Control Center</span>
+          <span class="badge badge-green" id="engine-badge"><span class="dot"></span>Tunnel Online</span>
+          <span class="badge badge-purple" id="mode-badge">Dedicated IPv4</span>
+          <span class="badge badge-cyan mono" id="ip-badge">0.0.0.0</span>
+        </div>
+        <div style="display:flex; gap:10px; align-items:center;">
+          <a id="success-page-link" href="#" target="_blank" class="btn btn-outline btn-sm">Success Page (:8080)</a>
+          <button class="btn btn-crimson btn-sm" onclick="doLogout()">Logout</button>
+        </div>
+      </div>
+
+      <!-- LIVE STATS OVERVIEW -->
+      <div class="stats-grid">
+        <div class="stat-card">
+          <div class="stat-label">Live Download (Traffic In)</div>
+          <div class="stat-val" id="stat-in-speed">0 B/s</div>
+          <div class="stat-sub">Total In: <span id="stat-in-total">0 B</span></div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">Live Upload (Traffic Out)</div>
+          <div class="stat-val" id="stat-out-speed">0 B/s</div>
+          <div class="stat-sub">Total Out: <span id="stat-out-total">0 B</span></div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">Active Connections</div>
+          <div class="stat-val" id="stat-conns">0</div>
+          <div class="stat-sub">Live TCP + UDP Sessions</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">Active Forwarded Ports</div>
+          <div class="stat-val" id="stat-proxies">0</div>
+          <div class="stat-sub" id="stat-nodes-sub">Nodes Connected: 0</div>
+        </div>
+      </div>
+
+      <!-- NAVIGATION TABS -->
+      <div class="nav-tabs">
+        <button class="nav-btn active" id="nav-ports" onclick="switchTab('ports')">⚡ Port Forwarding &amp; Live Traffic</button>
+        <button class="nav-btn" id="nav-nodes" onclick="switchTab('nodes')">🖥️ IPv4 Sharing &amp; Node Allocation</button>
+        <button class="nav-btn" id="nav-settings" onclick="switchTab('settings')">⚙️ Gateway Settings</button>
+      </div>
+
+      <div id="global-msg" class="alert-msg"></div>
+
+      <!-- TAB 1: PORT MANAGEMENT & PER-PORT TRAFFIC -->
+      <div id="panel-ports">
+        <!-- LIVE BANDWIDTH GRAPH -->
+        <div class="card">
+          <div class="card-header" style="margin-bottom:10px;">
+            <div class="card-title">📈 Real-Time Bandwidth Monitor</div>
+            <div class="chart-legend">
+              <span><strong style="color:#38bdf8;">●</strong> Traffic In (Download)</span>
+              <span><strong style="color:#c084fc;">●</strong> Traffic Out (Upload)</span>
+            </div>
+          </div>
+          <div class="chart-box">
+            <svg id="bw-svg" width="100%" height="120" viewBox="0 0 800 120" preserveAspectRatio="none">
+              <polyline id="poly-in" fill="rgba(56,189,248,0.12)" stroke="#38bdf8" stroke-width="2.2" points="0,120 800,120"></polyline>
+              <polyline id="poly-out" fill="rgba(192,132,252,0.12)" stroke="#c084fc" stroke-width="2.2" points="0,120 800,120"></polyline>
+            </svg>
+          </div>
+        </div>
+
+        <!-- ADD PORT / 0-MAX FORWARDING -->
+        <div class="card">
+          <div class="card-header">
+            <div class="card-title">➕ Add TCP / UDP Port Forward (Single, Range, or 0&ndash;Max)</div>
+            <span style="font-size:0.8rem; color:var(--muted);">Zero-downtime hot-reload (ports 7500 &amp; 20000 auto-protected)</span>
+          </div>
+
+          <div class="quick-bar">
+            <div>
+              <strong style="color:#fff; font-size:0.94rem;">🚀 Quick 0&ndash;Max Port Forwarding (0&ndash;65535)</strong>
+              <div style="font-size:0.82rem; color:var(--muted);">Forward all allowed ports on TCP, UDP, or Both in 1 click (excludes reserved 7500 &amp; 20000).</div>
+            </div>
+            <div class="quick-actions">
+              <button class="btn btn-green btn-sm" onclick="quickZeroMax('both')">Forward 0&ndash;Max (TCP + UDP)</button>
+              <button class="btn btn-outline btn-sm" onclick="quickZeroMax('tcp')">0&ndash;Max TCP Only</button>
+              <button class="btn btn-outline btn-sm" onclick="quickZeroMax('udp')">0&ndash;Max UDP Only</button>
+            </div>
+          </div>
+
+          <form onsubmit="addRule(event)">
+            <div class="form-grid">
+              <div class="field" id="rule-node-wrap">
+                <label>Target Node</label>
+                <select id="rule-node"></select>
+              </div>
+              <div class="field">
+                <label>Rule Label</label>
+                <input type="text" id="rule-name" placeholder="e.g. Minecraft, Web, Game">
+              </div>
+              <div class="field">
+                <label>Protocol</label>
+                <select id="rule-proto">
+                  <option value="both">TCP + UDP (Both)</option>
+                  <option value="tcp">TCP Only</option>
+                  <option value="udp">UDP Only</option>
+                </select>
+              </div>
+              <div class="field">
+                <label>Public Port / Range / 0-Max</label>
+                <input type="text" id="rule-ports" class="mono-input" placeholder="25565, 30000-30050, or 0-65535" oninput="checkReservedInput(this.value)">
+              </div>
+              <div class="field">
+                <label>Local Target IP</label>
+                <input type="text" id="rule-lip" class="mono-input" value="127.0.0.1">
+              </div>
+              <div class="field">
+                <label>Local Port (Optional Map)</label>
+                <input type="number" id="rule-lport" class="mono-input" placeholder="Same as Public">
+              </div>
+              <div class="field">
+                <button type="submit" class="btn" style="width:100%;">Forward Port</button>
+              </div>
+            </div>
+            <div id="port-input-warn" class="alert-msg" style="margin-top:12px; margin-bottom:0;"></div>
+          </form>
+        </div>
+
+        <!-- CONFIGURED PORT FORWARDING RULES -->
+        <div class="card">
+          <div class="card-header">
+            <div class="card-title">📋 Configured Port Rules</div>
+            <div style="font-size:0.82rem; color:var(--muted);" id="assigned-summary"></div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Name</th>
+                  <th>Node</th>
+                  <th>Protocol</th>
+                  <th>Public Port(s)</th>
+                  <th>Local Target</th>
+                  <th>State</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="rules-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- PER-PORT LIVE TRAFFIC TABLE -->
+        <div class="card">
+          <div class="card-header">
+            <div class="card-title">📡 Live Per-Port Traffic &amp; Connections (TCP &amp; UDP)</div>
+            <input type="text" id="traffic-filter" placeholder="Filter by port, protocol, or node..." style="max-width:260px; padding:7px 12px; font-size:0.83rem;" oninput="renderTrafficTable()">
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Port</th>
+                  <th>Protocol</th>
+                  <th>Node</th>
+                  <th>Status</th>
+                  <th>Connections</th>
+                  <th>Live In Speed</th>
+                  <th>Live Out Speed</th>
+                  <th>Total Traffic In</th>
+                  <th>Total Traffic Out</th>
+                </tr>
+              </thead>
+              <tbody id="traffic-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <!-- TAB 2: SHARED / DEDICATED IPv4 & NODE MANAGEMENT (ADMIN) -->
+      <div id="panel-nodes" class="hidden">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <div class="card-title">🌐 Gateway IPv4 Routing Mode</div>
+              <div style="font-size:0.84rem; color:var(--muted); margin-top:3px;">
+                Switch between <strong>Dedicated IPv4</strong> (1 Node gets all 0&ndash;65535 ports) and <strong>Shared IPv4</strong> (assign custom port ranges per Node; also manageable via <code class="mono">sudo vampire admin</code>).
+              </div>
+            </div>
+            <div style="display:flex; gap:8px;">
+              <button class="btn btn-outline btn-sm" id="btn-mode-dedicated" onclick="setGatewayMode('dedicated')">Dedicated IPv4</button>
+              <button class="btn btn-outline btn-sm" id="btn-mode-shared" onclick="setGatewayMode('shared')">Shared IPv4</button>
+            </div>
+          </div>
+
+          <form onsubmit="createNode(event)">
+            <div class="form-grid">
+              <div class="field">
+                <label>New Node Name</label>
+                <input type="text" id="new-node-name" placeholder="e.g. Customer-MC-01">
+              </div>
+              <div class="field">
+                <label>Assigned Ports (TCP &amp; UDP)</label>
+                <input type="text" id="new-node-ports" class="mono-input" placeholder="e.g. 25565, 30000-30100 or 0-65535">
+              </div>
+              <div class="field">
+                <label>Auto-Forward Open Ports</label>
+                <select id="new-node-auto">
+                  <option value="true">Enabled (Auto-Sync)</option>
+                  <option value="false">Manual Rules Only</option>
+                </select>
+              </div>
+              <div class="field">
+                <button type="submit" class="btn btn-green">Create Node &amp; Assign Ports</button>
+              </div>
+            </div>
+          </form>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div class="card-title">🖥️ Registered Nodes &amp; Port Allocations</div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Node</th>
+                  <th>Status &amp; Host</th>
+                  <th>Assigned Ports</th>
+                  <th>Auto-Sync</th>
+                  <th>Live Traffic</th>
+                  <th>1-Command Node Connect &amp; Actions</th>
+                </tr>
+              </thead>
+              <tbody id="nodes-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <!-- TAB 3: SETTINGS (ADMIN) -->
+      <div id="panel-settings" class="hidden">
+        <div class="card" style="max-width:560px;">
+          <div class="card-header">
+            <div class="card-title">🔐 Update Dashboard Credentials</div>
+          </div>
+          <form onsubmit="updateCredentials(event)">
+            <div class="field" style="margin-bottom:14px;">
+              <label>New Admin Username</label>
+              <input type="text" id="set-user" required>
+            </div>
+            <div class="field" style="margin-bottom:18px;">
+              <label>New Admin Password</label>
+              <input type="password" id="set-pass" placeholder="Enter new strong password" required>
+            </div>
+            <button type="submit" class="btn">Save Dashboard Login</button>
+          </form>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    let authMode = 'admin';
+    let appData = null;
+    let pollTimer = null;
+
+    function fmtBytes(b) {
+      b = Number(b || 0);
+      if (b < 1024) return b.toFixed(0) + ' B';
+      const units = ['KB', 'MB', 'GB', 'TB'];
+      let i = -1;
+      do { b /= 1024; i++; } while (b >= 1024 && i < units.length - 1);
+      return b.toFixed(b >= 100 ? 0 : b >= 10 ? 1 : 2) + ' ' + units[i];
+    }
+
+    function fmtSpeed(bps) {
+      return fmtBytes(bps) + '/s';
+    }
+
+    function esc(s) {
+      const d = document.createElement('div');
+      d.textContent = s == null ? '' : String(s);
+      return d.innerHTML;
+    }
+
+    function showMsg(text, isErr) {
+      const el = document.getElementById('global-msg');
+      el.textContent = text;
+      el.className = 'alert-msg ' + (isErr ? 'alert-err' : 'alert-ok');
+      setTimeout(() => { el.className = 'alert-msg'; }, 5000);
+    }
+
+    function setAuthMode(m) {
+      authMode = m;
+      document.getElementById('tab-admin-login').classList.toggle('active', m === 'admin');
+      document.getElementById('tab-node-login').classList.toggle('active', m === 'node');
+      document.getElementById('admin-login-fields').classList.toggle('hidden', m !== 'admin');
+      document.getElementById('node-login-fields').classList.toggle('hidden', m !== 'node');
+    }
+
+    function checkReservedInput(val) {
+      const warn = document.getElementById('port-input-warn');
+      const v = (val || '').trim();
+      if (!v) { warn.className = 'alert-msg'; return; }
+      const parts = v.split(',').map(x => x.trim());
+      for (const p of parts) {
+        if (p === '7500') {
+          warn.textContent = '⚠️ Port 7500 cannot be used — it is reserved for our FRP / Vampire Dashboard!';
+          warn.className = 'alert-msg alert-err';
+          return;
+        }
+        if (p === '20000') {
+          warn.textContent = '⚠️ Port 20000 cannot be used — it is reserved to run the IPv4 Routing Tunnel!';
+          warn.className = 'alert-msg alert-err';
+          return;
+        }
+      }
+      if (v === '0-65535' || v.toLowerCase() === '0-max' || v.toLowerCase() === 'all') {
+        warn.textContent = '✓ 0–Max All-Ports selected: Ports 7500 (FRP/Dashboard) and 20000 (IPv4 Tunnel) will be automatically protected.';
+        warn.className = 'alert-msg alert-ok';
+        return;
+      }
+      warn.className = 'alert-msg';
+    }
+
+    async function api(path, opts = {}) {
+      const res = await fetch(path, {
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        ...opts
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        if (res.status === 401) { showLogin(); }
+        throw new Error(data.error || ('HTTP ' + res.status));
+      }
+      return data;
+    }
+
+    function showLogin() {
+      if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+      document.getElementById('app-view').classList.add('hidden');
+      document.getElementById('login-view').classList.remove('hidden');
+    }
+
+    async function doLogin(e) {
+      e.preventDefault();
+      const errEl = document.getElementById('login-err');
+      errEl.className = 'alert-msg';
+      try {
+        const body = authMode === 'admin'
+          ? { mode: 'admin', username: document.getElementById('login-user').value, password: document.getElementById('login-pass').value }
+          : { mode: 'node', token: document.getElementById('login-token').value };
+        await api('/api/login', { method: 'POST', body: JSON.stringify(body) });
+        document.getElementById('login-view').classList.add('hidden');
+        document.getElementById('app-view').classList.remove('hidden');
+        await refreshDashboard();
+        if (!pollTimer) pollTimer = setInterval(refreshDashboard, 2000);
+      } catch (err) {
+        errEl.textContent = err.message;
+        errEl.className = 'alert-msg alert-err';
+      }
+    }
+
+    async function doLogout() {
+      await api('/api/logout', { method: 'POST' }).catch(() => {});
+      showLogin();
+    }
+
+    function switchTab(tab) {
+      ['ports', 'nodes', 'settings'].forEach(t => {
+        document.getElementById('nav-' + t).classList.toggle('active', t === tab);
+        document.getElementById('panel-' + t).classList.toggle('hidden', t !== tab);
+      });
+    }
+
+    async function refreshDashboard() {
+      try {
+        const d = await api('/api/overview');
+        appData = d;
+        renderAll(d);
+      } catch (e) {}
+    }
+
+    function renderAll(d) {
+      const gw = d.gateway;
+      const tr = d.traffic;
+      const isAdmin = d.role === 'admin';
+
+      document.getElementById('nav-nodes').classList.toggle('hidden', !isAdmin);
+      document.getElementById('nav-settings').classList.toggle('hidden', !isAdmin);
+      document.getElementById('rule-node-wrap').classList.toggle('hidden', !isAdmin);
+
+      document.getElementById('ip-badge').textContent = gw.public_ip + ' (:20000)';
+      const mBadge = document.getElementById('mode-badge');
+      mBadge.textContent = gw.mode === 'shared' ? 'Shared IPv4 Mode' : 'Dedicated IPv4 Mode';
+      const eBadge = document.getElementById('engine-badge');
+      eBadge.className = 'badge ' + (tr.frps_online ? 'badge-green' : 'badge-red');
+      eBadge.innerHTML = '<span class="dot"></span>' + (tr.frps_online ? 'Tunnel Engine Online' : 'Tunnel Starting');
+
+      const spLink = document.getElementById('success-page-link');
+      spLink.href = 'http://' + gw.public_ip + ':' + (gw.success_port || 8080);
+
+      document.getElementById('stat-in-speed').textContent = fmtSpeed(tr.in_bps);
+      document.getElementById('stat-out-speed').textContent = fmtSpeed(tr.out_bps);
+      document.getElementById('stat-in-total').textContent = fmtBytes(tr.total_in);
+      document.getElementById('stat-out-total').textContent = fmtBytes(tr.total_out);
+      document.getElementById('stat-conns').textContent = tr.active_conns;
+      document.getElementById('stat-proxies').textContent = tr.online_proxies;
+
+      const nodesArr = Object.values(d.nodes || {});
+      const now = Date.now() / 1000;
+      const onlineNodes = nodesArr.filter(n => (now - (n.last_seen || 0)) < 25).length;
+      document.getElementById('stat-nodes-sub').textContent = 'Nodes Online: ' + onlineNodes + ' / ' + nodesArr.length;
+
+      // Populate node dropdown safely without resetting selection
+      const sel = document.getElementById('rule-node');
+      const prevVal = sel.value;
+      if (sel.options.length !== nodesArr.length) {
+        sel.innerHTML = nodesArr.map(n => `<option value="${esc(n.id)}">${esc(n.name)} (${esc(n.assigned_ports)})</option>`).join('');
+        if (prevVal) sel.value = prevVal;
+      }
+
+      if (!isAdmin && nodesArr[0]) {
+        document.getElementById('assigned-summary').textContent = 'Assigned Ports: ' + nodesArr[0].assigned_ports;
+      } else {
+        document.getElementById('assigned-summary').textContent = gw.mode === 'shared'
+          ? 'Shared IPv4: Nodes restricted to assigned port ranges'
+          : 'Dedicated IPv4: Full 0–65535 port access active';
+      }
+
+      // Render Bandwidth Chart
+      const hist = tr.history || [];
+      if (hist.length > 1) {
+        const maxVal = Math.max(1024, ...hist.map(h => Math.max(h.in_bps, h.out_bps)));
+        const ptsIn = hist.map((h, idx) => {
+          const x = (idx / Math.max(1, hist.length - 1)) * 800;
+          const y = 115 - (h.in_bps / maxVal) * 105;
+          return `${x.toFixed(1)},${y.toFixed(1)}`;
+        });
+        const ptsOut = hist.map((h, idx) => {
+          const x = (idx / Math.max(1, hist.length - 1)) * 800;
+          const y = 115 - (h.out_bps / maxVal) * 105;
+          return `${x.toFixed(1)},${y.toFixed(1)}`;
+        });
+        document.getElementById('poly-in').setAttribute('points', `0,120 ${ptsIn.join(' ')} 800,120`);
+        document.getElementById('poly-out').setAttribute('points', `0,120 ${ptsOut.join(' ')} 800,120`);
+      }
+
+      // Render Rules Table
+      const rTbody = document.getElementById('rules-tbody');
+      const rules = d.rules || [];
+      if (!rules.length) {
+        rTbody.innerHTML = '<tr><td colspan="7" style="text-align:center;color:var(--muted);">No port rules configured yet. Add a port or click Forward 0–Max above.</td></tr>';
+      } else {
+        rTbody.innerHTML = rules.map(r => {
+          const nName = (d.nodes[r.node_id] && d.nodes[r.node_id].name) || r.node_id;
+          const pDisp = r.ports === '0-65535' ? '0-65535 (0–Max All Ports)' : r.ports;
+          const lDisp = r.local_ip + ':' + (r.ports.includes('-') ? 'same' : (r.local_port || r.ports));
+          return `<tr>
+            <td><strong>${esc(r.name)}</strong></td>
+            <td>${esc(nName)}</td>
+            <td><span class="badge badge-purple">${esc(r.proto.toUpperCase())}</span></td>
+            <td class="mono">${esc(pDisp)}</td>
+            <td class="mono" style="color:var(--muted);">${esc(lDisp)}</td>
+            <td><span class="badge ${r.enabled ? 'badge-green' : 'badge-red'}">${r.enabled ? 'Enabled' : 'Paused'}</span></td>
+            <td style="display:flex;gap:6px;">
+              <button class="btn btn-outline btn-sm" onclick="toggleRule('${esc(r.id)}')">${r.enabled ? 'Pause' : 'Enable'}</button>
+              <button class="btn btn-crimson btn-sm" onclick="deleteRule('${esc(r.id)}')">Delete</button>
+            </td>
+          </tr>`;
+        }).join('');
+      }
+
+      renderTrafficTable();
+
+      if (isAdmin) {
+        document.getElementById('btn-mode-dedicated').className = 'btn btn-sm ' + (gw.mode === 'dedicated' ? 'btn-green' : 'btn-outline');
+        document.getElementById('btn-mode-shared').className = 'btn btn-sm ' + (gw.mode === 'shared' ? 'btn-green' : 'btn-outline');
+        const setUser = document.getElementById('set-user');
+        if (!setUser.value) setUser.value = gw.admin_user || 'admin';
+        renderNodesTable(d, now);
+      }
+    }
+
+    function renderTrafficTable() {
+      if (!appData) return;
+      const filter = (document.getElementById('traffic-filter').value || '').toLowerCase().trim();
+      const items = (appData.proxies || []).filter(p => {
+        if (!filter) return true;
+        return String(p.port).includes(filter) || p.proto.includes(filter) || p.node_id.toLowerCase().includes(filter) || p.name.toLowerCase().includes(filter);
+      });
+      const tbody = document.getElementById('traffic-tbody');
+      if (!items.length) {
+        tbody.innerHTML = '<tr><td colspan="9" style="text-align:center;color:var(--muted);">No active port tunnels yet. Connect your Node server to watch live per-port TCP/UDP traffic.</td></tr>';
+        return;
+      }
+      tbody.innerHTML = items.map(p => {
+        const nName = (appData.nodes[p.node_id] && appData.nodes[p.node_id].name) || p.node_id;
+        const on = p.status === 'online';
+        return `<tr>
+          <td class="mono"><strong>:${esc(p.port)}</strong></td>
+          <td><span class="badge ${p.proto === 'tcp' ? 'badge-cyan' : 'badge-purple'}">${esc(p.proto.toUpperCase())}</span></td>
+          <td>${esc(nName)}</td>
+          <td><span class="badge ${on ? 'badge-green' : 'badge-red'}">${esc(p.status)}</span></td>
+          <td class="mono">${esc(p.conns)}</td>
+          <td class="mono" style="color:#38bdf8;">${fmtSpeed(p.in_bps)}</td>
+          <td class="mono" style="color:#c084fc;">${fmtSpeed(p.out_bps)}</td>
+          <td class="mono">${fmtBytes(p.traffic_in)}</td>
+          <td class="mono">${fmtBytes(p.traffic_out)}</td>
+        </tr>`;
+      }).join('');
+    }
+
+    function renderNodesTable(d, now) {
+      const tbody = document.getElementById('nodes-tbody');
+      const gw = d.gateway;
+      const nodesArr = Object.values(d.nodes || {});
+      tbody.innerHTML = nodesArr.map(n => {
+        const online = (now - (n.last_seen || 0)) < 25;
+        const nt = (d.node_traffic && d.node_traffic[n.id]) || { traffic_in: 0, traffic_out: 0, in_bps: 0, out_bps: 0 };
+        const cmd = `curl -sSL ${gw.install_url} | sudo bash -s -- node --server ${gw.public_ip} --token ${n.token}`;
+        return `<tr>
+          <td><strong>${esc(n.name)}</strong><div class="mono" style="font-size:0.75rem;color:var(--muted);">ID: ${esc(n.id)}</div></td>
+          <td>
+            <span class="badge ${online ? 'badge-green' : 'badge-red'}">${online ? 'Connected' : 'Waiting'}</span>
+            <div style="font-size:0.78rem;color:var(--muted);margin-top:4px;">${esc(n.hostname || n.client_ip || 'No heartbeat yet')}</div>
+          </td>
+          <td class="mono">
+            <span>${esc(n.assigned_ports)}</span>
+            <div style="margin-top:6px;">
+              <button class="btn btn-outline btn-sm" onclick="promptAssignPorts('${esc(n.id)}', '${esc(n.assigned_ports)}')">Assign Ports</button>
+            </div>
+          </td>
+          <td>
+            <button class="btn btn-outline btn-sm" onclick="toggleNodeAuto('${esc(n.id)}', ${!n.auto_forward})">${n.auto_forward ? 'ON (Auto)' : 'OFF (Manual)'}</button>
+          </td>
+          <td class="mono" style="font-size:0.8rem;">
+            ↓ ${fmtBytes(nt.traffic_in)} (${fmtSpeed(nt.in_bps)})<br>
+            ↑ ${fmtBytes(nt.traffic_out)} (${fmtSpeed(nt.out_bps)})
+          </td>
+          <td style="min-width:290px;">
+            <div class="cmd-snippet">${esc(cmd)}</div>
+            <div style="display:flex;gap:6px;margin-top:8px;">
+              <button class="btn btn-outline btn-sm" onclick="navigator.clipboard.writeText('${esc(cmd)}');showMsg('Copied 1-command Node installer!', false)">Copy Command</button>
+              ${n.id !== 'primary' ? `<button class="btn btn-crimson btn-sm" onclick="deleteNode('${esc(n.id)}')">Revoke</button>` : ''}
+            </div>
+          </td>
+        </tr>`;
+      }).join('');
+    }
+
+    async function addRule(e) {
+      e.preventDefault();
+      try {
+        const body = {
+          node_id: document.getElementById('rule-node').value,
+          name: document.getElementById('rule-name').value || 'Custom Port',
+          proto: document.getElementById('rule-proto').value,
+          ports: document.getElementById('rule-ports').value,
+          local_ip: document.getElementById('rule-lip').value || '127.0.0.1',
+          local_port: document.getElementById('rule-lport').value || null
+        };
+        const res = await api('/api/rules', { method: 'POST', body: JSON.stringify(body) });
+        document.getElementById('rule-ports').value = '';
+        document.getElementById('rule-lport').value = '';
+        document.getElementById('port-input-warn').className = 'alert-msg';
+        showMsg(res.message || 'Port forwarding rule added!', false);
+        await refreshDashboard();
+      } catch (err) {
+        showMsg(err.message, true);
+      }
+    }
+
+    async function quickZeroMax(proto) {
+      try {
+        const nodeId = document.getElementById('rule-node').value || (appData && Object.keys(appData.nodes)[0]);
+        const node = appData && appData.nodes[nodeId];
+        const portsSpec = (appData && appData.gateway.mode === 'shared' && node) ? node.assigned_ports : '0-65535';
+        const res = await api('/api/rules', {
+          method: 'POST',
+          body: JSON.stringify({
+            node_id: nodeId,
+            name: portsSpec === '0-65535' ? `0-Max All Ports (${proto.toUpperCase()})` : `All Assigned Ports (${proto.toUpperCase()})`,
+            proto,
+            ports: portsSpec,
+            local_ip: '127.0.0.1'
+          })
+        });
+        showMsg(res.message || '0–Max port forwarding activated! (Ports 7500 & 20000 protected)', false);
+        await refreshDashboard();
+      } catch (err) {
+        showMsg(err.message, true);
+      }
+    }
+
+    async function toggleRule(id) {
+      try {
+        await api('/api/rules/toggle', { method: 'POST', body: JSON.stringify({ id }) });
+        await refreshDashboard();
+      } catch (err) { showMsg(err.message, true); }
+    }
+
+    async function deleteRule(id) {
+      try {
+        await api('/api/rules/delete', { method: 'POST', body: JSON.stringify({ id }) });
+        await refreshDashboard();
+      } catch (err) { showMsg(err.message, true); }
+    }
+
+    async function setGatewayMode(mode) {
+      try {
+        await api('/api/gateway/mode', { method: 'POST', body: JSON.stringify({ mode }) });
+        showMsg('Gateway switched to ' + (mode === 'shared' ? 'Shared IPv4' : 'Dedicated IPv4') + ' mode!', false);
+        await refreshDashboard();
+      } catch (err) { showMsg(err.message, true); }
+    }
+
+    async function createNode(e) {
+      e.preventDefault();
+      try {
+        const body = {
+          name: document.getElementById('new-node-name').value || 'Shared-Node',
+          assigned_ports: document.getElementById('new-node-ports').value,
+          auto_forward: document.getElementById('new-node-auto').value === 'true'
+        };
+        await api('/api/nodes', { method: 'POST', body: JSON.stringify(body) });
+        document.getElementById('new-node-name').value = '';
+        document.getElementById('new-node-ports').value = '';
+        showMsg('Node created & ports assigned! Copy its 1-line install command below.', false);
+        await refreshDashboard();
+      } catch (err) { showMsg(err.message, true); }
+    }
+
+    async function promptAssignPorts(nodeId, currentPorts) {
+      const next = prompt('Enter assigned TCP/UDP ports or ranges for ' + nodeId + ' (do NOT use 7500 or 20000):', currentPorts);
+      if (next === null) return;
+      try {
+        await api('/api/nodes/assign', { method: 'POST', body: JSON.stringify({ node_id: nodeId, assigned_ports: next }) });
+        showMsg('Updated assigned ports for ' + nodeId, false);
+        await refreshDashboard();
+      } catch (err) { showMsg(err.message, true); }
+    }
+
+    async function toggleNodeAuto(nodeId, autoVal) {
+      try {
+        await api('/api/nodes/auto', { method: 'POST', body: JSON.stringify({ node_id: nodeId, auto_forward: autoVal }) });
+        await refreshDashboard();
+      } catch (err) { showMsg(err.message, true); }
+    }
+
+    async function deleteNode(nodeId) {
+      if (!confirm('Revoke node ' + nodeId + ' and remove all its forwarded ports?')) return;
+      try {
+        await api('/api/nodes/delete', { method: 'POST', body: JSON.stringify({ node_id: nodeId }) });
+        showMsg('Node revoked.', false);
+        await refreshDashboard();
+      } catch (err) { showMsg(err.message, true); }
+    }
+
+    async function updateCredentials(e) {
+      e.preventDefault();
+      try {
+        await api('/api/gateway/credentials', {
+          method: 'POST',
+          body: JSON.stringify({
+            username: document.getElementById('set-user').value,
+            password: document.getElementById('set-pass').value
+          })
+        });
+        document.getElementById('set-pass').value = '';
+        showMsg('Dashboard credentials updated!', false);
+      } catch (err) { showMsg(err.message, true); }
+    }
+
+    // Initial check
+    (async () => {
+      try {
+        await refreshDashboard();
+        if (appData) {
+          document.getElementById('app-view').classList.remove('hidden');
+          pollTimer = setInterval(refreshDashboard, 2000);
+        } else {
+          showLogin();
+        }
+      } catch {
+        showLogin();
+      }
+    })();
+  </script>
+</body>
+</html>
+"""
+
+
+# ==============================================================================
+# CORE BUSINESS LOGIC OPERATIONS (SHARED BY WEB API & ADMIN CLI)
+# ==============================================================================
+def op_add_rule(state, node_id, name, proto, ports_spec, local_ip="127.0.0.1", local_port=None):
+    if node_id not in state["nodes"]:
+        raise ValueError(f"Node '{node_id}' does not exist.")
+    proto = (proto or "both").lower()
+    if proto not in ("tcp", "udp", "both"):
+        raise ValueError("Protocol must be 'tcp', 'udp', or 'both'.")
+
+    ranges, skipped, is_all = parse_port_ranges(ports_spec, reject_explicit_reserved=True)
+
+    # Check against node's assigned_ports in Shared IPv4 mode
+    node = state["nodes"][node_id]
+    if state["gateway"].get("mode") == "shared":
+        allowed_ranges, _, _ = parse_port_ranges(node.get("assigned_ports", ""), reject_explicit_reserved=False)
+        for s, e in ranges:
+            for test_p in (s, e):
+                if test_p not in RESERVED_PORTS and not port_in_ranges(test_p, allowed_ranges):
+                    raise ValueError(
+                        f"Port {test_p} is outside Node '{node['name']}' assigned ports ({node.get('assigned_ports')}) on this Shared IPv4 Gateway."
+                    )
+
+    norm_ports = "0-65535" if is_all else ",".join(f"{s}-{e}" if s != e else f"{s}" for s, e in ranges)
+    mode = "all" if is_all else ("single" if len(ranges) == 1 and ranges[0][0] == ranges[0][1] else "range")
+    lport_int = None
+    if mode == "single":
+        lport_int = int(local_port) if local_port else ranges[0][0]
+        if lport_int < 1 or lport_int > 65535:
+            raise ValueError("Local port must be between 1 and 65535.")
+
+    rule = {
+        "id": "rule-" + secrets.token_hex(5),
+        "node_id": node_id,
+        "name": (name or f"Port {norm_ports}").strip()[:60],
+        "proto": proto,
+        "mode": mode,
+        "ports": norm_ports,
+        "local_ip": (local_ip or "127.0.0.1").strip(),
+        "local_port": lport_int,
+        "enabled": True,
+        "created_at": time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime()),
+    }
+    state["rules"].append(rule)
+    msg = f"Forwarded {norm_ports} ({proto.upper()}) on {node['name']}."
+    if skipped:
+        msg += f" (Protected reserved ports {', '.join(map(str, skipped))} automatically skipped.)"
+    return rule, msg
+
+
+def op_create_node(state, name, assigned_ports, auto_forward=True):
+    clean_name = (name or "Node").strip()[:48]
+    slug = re.sub(r"[^a-z0-9]+", "-", clean_name.lower()).strip("-") or "node"
+    node_id = f"{slug}-{secrets.token_hex(2)}"
+
+    if not assigned_ports or not str(assigned_ports).strip():
+        if state["gateway"].get("mode") == "dedicated":
+            assigned_ports = "0-65535"
+        else:
+            raise ValueError("Assigned ports are required in Shared IPv4 mode (e.g. 25565,30000-30050).")
+
+    new_ranges, _, is_all = parse_port_ranges(assigned_ports, reject_explicit_reserved=True)
+
+    if state["gateway"].get("mode") == "shared":
+        for other_id, other in state["nodes"].items():
+            try:
+                o_ranges, _, _ = parse_port_ranges(other.get("assigned_ports", ""), reject_explicit_reserved=False)
+            except ValueError:
+                continue
+            overlap = ranges_overlap(new_ranges, o_ranges)
+            if overlap:
+                sample = ", ".join(map(str, overlap[:4]))
+                raise ValueError(
+                    f"Port conflict on Shared IPv4! Port(s) {sample} already assigned to node '{other['name']}' ({other_id})."
+                )
+
+    norm_spec = "0-65535" if is_all else ",".join(f"{s}-{e}" if s != e else f"{s}" for s, e in new_ranges)
+    node = {
+        "id": node_id,
+        "name": clean_name,
+        "token": secrets.token_hex(16),
+        "assigned_ports": norm_spec,
+        "auto_forward": bool(auto_forward),
+        "last_seen": 0,
+        "client_ip": "",
+        "hostname": "",
+        "listening_ports": [],
+        "created_at": time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime()),
+    }
+    state["nodes"][node_id] = node
+    return node
+
+
+def op_assign_node_ports(state, node_id, assigned_ports):
+    if node_id not in state["nodes"]:
+        raise ValueError(f"Node '{node_id}' not found.")
+    new_ranges, _, is_all = parse_port_ranges(assigned_ports, reject_explicit_reserved=True)
+
+    if state["gateway"].get("mode") == "shared":
+        for other_id, other in state["nodes"].items():
+            if other_id == node_id:
+                continue
+            try:
+                o_ranges, _, _ = parse_port_ranges(other.get("assigned_ports", ""), reject_explicit_reserved=False)
+            except ValueError:
+                continue
+            overlap = ranges_overlap(new_ranges, o_ranges)
+            if overlap:
+                sample = ", ".join(map(str, overlap[:4]))
+                raise ValueError(
+                    f"Port conflict on Shared IPv4! Port(s) {sample} already assigned to node '{other['name']}' ({other_id})."
+                )
+
+    norm_spec = "0-65535" if is_all else ",".join(f"{s}-{e}" if s != e else f"{s}" for s, e in new_ranges)
+    state["nodes"][node_id]["assigned_ports"] = norm_spec
+    return norm_spec
+
+
+# ==============================================================================
+# HTTP SERVER & API HANDLER
+# ==============================================================================
+class ThreadedHTTPServer(socketserver.ThreadingMixIn, HTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+class DashboardHandler(BaseHTTPRequestHandler):
+    def log_message(self, fmt, *args):
+        return  # Keep systemd journal clean
+
+    def _send_json(self, payload, status=200, set_cookie=None):
+        raw = json.dumps(payload).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(raw)))
+        self.send_header("Cache-Control", "no-store")
+        if set_cookie:
+            self.send_header("Set-Cookie", set_cookie)
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def _send_html(self, html_str, status=200):
+        raw = html_str.encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(raw)))
+        self.send_header("X-Frame-Options", "SAMEORIGIN")
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def _read_json(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        if length <= 0:
+            return {}
+        raw = self.rfile.read(min(length, 1024 * 512))
+        return json.loads(raw.decode("utf-8"))
+
+    def _get_session(self):
+        # Allow local CLI internal key bypass from 127.0.0.1
+        ikey = self.headers.get("X-Vampire-Internal")
+        if ikey and self.client_address[0] in ("127.0.0.1", "::1"):
+            if hmac.compare_digest(ikey, ensure_internal_key()):
+                return {"role": "admin", "node_id": None}
+
+        # Allow Node CLI authentication via X-Vampire-Token header
+        ntok = self.headers.get("X-Vampire-Token")
+        if ntok:
+            st = load_state()
+            node = find_node_by_token(st, ntok.strip())
+            if node:
+                return {"role": "node", "node_id": node["id"]}
+
+        cookie_hdr = self.headers.get("Cookie")
+        if not cookie_hdr:
+            return None
+        c = http.cookies.SimpleCookie()
+        try:
+            c.load(cookie_hdr)
+        except Exception:
+            return None
+        if "vampire_sid" not in c:
+            return None
+        sid = c["vampire_sid"].value
+        sess = SESSIONS.get(sid)
+        if not sess or sess["exp"] < time.time():
+            SESSIONS.pop(sid, None)
+            return None
+        return sess
+
+    def do_GET(self):
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+
+        if path == "/" or path == "/index.html":
+            return self._send_html(DASHBOARD_HTML)
+
+        if path == "/api/health":
+            return self._send_json({"ok": True, "service": "vampire-dashboard", "port": 7500})
+
+        if path == "/api/overview":
+            sess = self._get_session()
+            if not sess:
+                return self._send_json({"error": "Authentication required"}, 401)
+            state = load_state()
+            gw = state["gateway"]
+            role = sess["role"]
+            scoped_node = sess.get("node_id")
+
+            with TRAFFIC_LOCK:
+                tr_copy = dict(GLOBAL_TRAFFIC)
+                tr_copy["history"] = list(GLOBAL_TRAFFIC["history"])
+                all_proxies = list(PROXY_TRAFFIC.values())
+                nt_copy = dict(NODE_TRAFFIC)
+
+            if role == "admin":
+                nodes_out = state["nodes"]
+                rules_out = state["rules"]
+                proxies_out = sorted(all_proxies, key=lambda x: (x["port"], x["proto"]))
+            else:
+                n_obj = state["nodes"].get(scoped_node)
+                nodes_out = {scoped_node: n_obj} if n_obj else {}
+                rules_out = [r for r in state["rules"] if r.get("node_id") == scoped_node]
+                proxies_out = sorted(
+                    [p for p in all_proxies if p.get("node_id") == scoped_node],
+                    key=lambda x: (x["port"], x["proto"]),
+                )
+                nt_single = nt_copy.get(scoped_node, {"traffic_in": 0, "traffic_out": 0, "in_bps": 0, "out_bps": 0, "conns": 0, "online_proxies": 0})
+                tr_copy["total_in"] = nt_single["traffic_in"]
+                tr_copy["total_out"] = nt_single["traffic_out"]
+                tr_copy["in_bps"] = nt_single["in_bps"]
+                tr_copy["out_bps"] = nt_single["out_bps"]
+                tr_copy["active_conns"] = nt_single["conns"]
+                tr_copy["online_proxies"] = nt_single["online_proxies"]
+
+            return self._send_json({
+                "role": role,
+                "gateway": {
+                    "public_ip": gw.get("public_ip"),
+                    "mode": gw.get("mode", "dedicated"),
+                    "bind_port": gw.get("bind_port", 20000),
+                    "dashboard_port": gw.get("dashboard_port", 7500),
+                    "success_port": gw.get("success_port", 8080),
+                    "admin_user": gw.get("admin_user", "admin") if role == "admin" else None,
+                    "install_url": gw.get("install_url", "https://iproute.vampirenodes.in"),
+                    "reserved_ports": RESERVED_PORTS,
+                },
+                "nodes": nodes_out,
+                "rules": rules_out,
+                "proxies": proxies_out,
+                "node_traffic": nt_copy if role == "admin" else {scoped_node: nt_copy.get(scoped_node, {})},
+                "traffic": tr_copy,
+            })
+
+        return self._send_json({"error": "Not found"}, 404)
+
+    def do_POST(self):
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+        qs = urllib.parse.parse_qs(parsed.query)
+
+        try:
+            body = self._read_json()
+        except Exception:
+            return self._send_json({"error": "Invalid JSON body"}, 400)
+
+        # ------------------------------------------------------------------
+        # 1. FRP Server HTTP Plugin Hook (127.0.0.1 only)
+        #    Enforces Node Token Login & Shared IPv4 Assigned Ports + 7500/20000 block!
+        # ------------------------------------------------------------------
+        if path == "/api/frp/plugin":
+            if self.client_address[0] not in ("127.0.0.1", "::1"):
+                return self._send_json({"reject": True, "reject_reason": "forbidden"}, 403)
+            op = (qs.get("op") or [""])[0]
+            content = body.get("content") or {}
+            state = load_state()
+
+            if op == "Login":
+                metas = content.get("metas") or {}
+                ntoken = metas.get("node_token") or ""
+                node = find_node_by_token(state, ntoken)
+                if not node:
+                    return self._send_json({"reject": True, "reject_reason": "Invalid or revoked Vampire Node Token"})
+                return self._send_json({"reject": False, "unchange": True})
+
+            if op == "NewProxy":
+                user_info = content.get("user") or {}
+                metas = user_info.get("metas") or {}
+                ntoken = metas.get("node_token") or ""
+                node = find_node_by_token(state, ntoken)
+                if not node:
+                    return self._send_json({"reject": True, "reject_reason": "Unauthorized node"})
+
+                rport = int(content.get("remote_port") or 0)
+                if rport in RESERVED_PORTS:
+                    return self._send_json({
+                        "reject": True,
+                        "reject_reason": f"Port {rport} is reserved ({RESERVED_PORTS[rport]})",
+                    })
+                if state["gateway"].get("mode") == "shared":
+                    try:
+                        allowed, _, _ = parse_port_ranges(node.get("assigned_ports", ""), reject_explicit_reserved=False)
+                    except ValueError:
+                        allowed = []
+                    if not port_in_ranges(rport, allowed):
+                        return self._send_json({
+                            "reject": True,
+                            "reject_reason": f"Port {rport} is not assigned to node '{node['name']}' on this Shared IPv4 Gateway",
+                        })
+                return self._send_json({"reject": False, "unchange": True})
+
+            return self._send_json({"reject": False, "unchange": True})
+
+        # ------------------------------------------------------------------
+        # 2. Node Handshake & Live Sync Endpoint (Authenticated by Node Token)
+        # ------------------------------------------------------------------
+        if path == "/api/node/sync":
+            token = body.get("token") or ""
+            with STATE_LOCK:
+                state = load_state()
+                node = find_node_by_token(state, token)
+                if not node:
+                    return self._send_json({"error": "Invalid or revoked Node Token"}, 403)
+
+                node["last_seen"] = time.time()
+                node["client_ip"] = self.client_address[0]
+                if body.get("hostname"):
+                    node["hostname"] = str(body["hostname"])[:64]
+                if isinstance(body.get("listening"), list):
+                    clean_l = []
+                    for item in body["listening"][:2000]:
+                        if isinstance(item, dict) and "port" in item and "proto" in item:
+                            try:
+                                p_num = int(item["port"])
+                                pr_s = str(item["proto"]).lower()
+                                if 1 <= p_num <= 65535 and p_num not in INTERNAL_SKIP_PORTS and pr_s in ("tcp", "udp"):
+                                    clean_l.append({"port": p_num, "proto": pr_s})
+                            except Exception:
+                                pass
+                    node["listening_ports"] = clean_l
+                save_state(state)
+                desired = build_desired_proxies_for_node(state, node)
+                gw = state["gateway"]
+                return self._send_json({
+                    "ok": True,
+                    "node_id": node["id"],
+                    "node_name": node["name"],
+                    "gateway_mode": gw.get("mode", "dedicated"),
+                    "assigned_ports": node.get("assigned_ports", ""),
+                    "frp_server_port": gw.get("bind_port", 20000),
+                    "frp_master_token": gw.get("frp_master_token"),
+                    "success_port": gw.get("success_port", 8080),
+                    "proxies": desired,
+                })
+
+        # ------------------------------------------------------------------
+        # 3. Dashboard Login / Logout
+        # ------------------------------------------------------------------
+        if path == "/api/login":
+            state = load_state()
+            gw = state["gateway"]
+            lmode = body.get("mode", "admin")
+            if lmode == "admin":
+                u = (body.get("username") or "").strip()
+                p = body.get("password") or ""
+                if u == gw.get("admin_user") and verify_password(p, gw.get("admin_salt", ""), gw.get("admin_pass_hash", "")):
+                    sid = secrets.token_hex(24)
+                    SESSIONS[sid] = {"role": "admin", "node_id": None, "exp": time.time() + 86400 * 7}
+                    cookie = f"vampire_sid={sid}; Path=/; HttpOnly; SameSite=Lax; Max-Age=604800"
+                    return self._send_json({"ok": True, "role": "admin"}, 200, set_cookie=cookie)
+                return self._send_json({"error": "Invalid Dashboard username or password"}, 401)
+            else:
+                ntok = (body.get("token") or "").strip()
+                node = find_node_by_token(state, ntok)
+                if node:
+                    sid = secrets.token_hex(24)
+                    SESSIONS[sid] = {"role": "node", "node_id": node["id"], "exp": time.time() + 86400 * 7}
+                    cookie = f"vampire_sid={sid}; Path=/; HttpOnly; SameSite=Lax; Max-Age=604800"
+                    return self._send_json({"ok": True, "role": "node", "node_id": node["id"]}, 200, set_cookie=cookie)
+                return self._send_json({"error": "Invalid Node Token"}, 401)
+
+        if path == "/api/logout":
+            cookie = "vampire_sid=; Path=/; HttpOnly; Max-Age=0"
+            return self._send_json({"ok": True}, 200, set_cookie=cookie)
+
+        # ------------------------------------------------------------------
+        # 4. Authenticated Dashboard APIs
+        # ------------------------------------------------------------------
+        sess = self._get_session()
+        if not sess:
+            return self._send_json({"error": "Authentication required"}, 401)
+
+        role = sess["role"]
+        scoped_node = sess.get("node_id")
+
+        try:
+            with STATE_LOCK:
+                state = load_state()
+
+                if path == "/api/rules":
+                    target_node = body.get("node_id") if role == "admin" else scoped_node
+                    if not target_node:
+                        target_node = next(iter(state["nodes"].keys()))
+                    rule, msg = op_add_rule(
+                        state,
+                        node_id=target_node,
+                        name=body.get("name"),
+                        proto=body.get("proto"),
+                        ports_spec=body.get("ports"),
+                        local_ip=body.get("local_ip", "127.0.0.1"),
+                        local_port=body.get("local_port"),
+                    )
+                    save_state(state)
+                    return self._send_json({"ok": True, "rule": rule, "message": msg})
+
+                if path == "/api/rules/toggle":
+                    rid = body.get("id")
+                    for r in state["rules"]:
+                        if r["id"] == rid:
+                            if role != "admin" and r["node_id"] != scoped_node:
+                                return self._send_json({"error": "Forbidden"}, 403)
+                            r["enabled"] = not r.get("enabled", True)
+                            save_state(state)
+                            return self._send_json({"ok": True, "enabled": r["enabled"]})
+                    return self._send_json({"error": "Rule not found"}, 404)
+
+                if path == "/api/rules/delete":
+                    rid = body.get("id")
+                    port_spec = str(body.get("port") or "").strip().lower()
+                    before = len(state["rules"])
+                    if rid:
+                        state["rules"] = [
+                            r for r in state["rules"]
+                            if not (r["id"] == rid and (role == "admin" or r["node_id"] == scoped_node))
+                        ]
+                        if len(state["rules"]) == before:
+                            return self._send_json({"error": "Rule not found"}, 404)
+                    elif port_spec in ("all", "0-65535", "0-max"):
+                        target_nid = body.get("node_id") if role == "admin" else scoped_node
+                        state["rules"] = [
+                            r for r in state["rules"]
+                            if not ((not target_nid or r["node_id"] == target_nid) and r["ports"] in ("0-65535", "all"))
+                        ]
+                        if target_nid and target_nid in state["nodes"]:
+                            state["nodes"][target_nid]["auto_forward"] = False
+                    elif port_spec:
+                        target_nid = body.get("node_id") if role == "admin" else scoped_node
+                        state["rules"] = [
+                            r for r in state["rules"]
+                            if not ((not target_nid or r["node_id"] == target_nid) and r["ports"] == port_spec)
+                        ]
+                    else:
+                        return self._send_json({"error": "Rule id or port is required"}, 400)
+                    save_state(state)
+                    return self._send_json({"ok": True})
+
+                # Admin-only endpoints below
+                if role != "admin":
+                    return self._send_json({"error": "Hosting Admin privileges required"}, 403)
+
+                if path == "/api/gateway/mode":
+                    new_mode = body.get("mode")
+                    if new_mode not in ("dedicated", "shared"):
+                        raise ValueError("Mode must be 'dedicated' or 'shared'.")
+                    state["gateway"]["mode"] = new_mode
+                    if new_mode == "dedicated" and "primary" in state["nodes"]:
+                        state["nodes"]["primary"]["assigned_ports"] = "0-65535"
+                    save_state(state)
+                    return self._send_json({"ok": True, "mode": new_mode})
+
+                if path == "/api/nodes":
+                    node = op_create_node(
+                        state,
+                        name=body.get("name"),
+                        assigned_ports=body.get("assigned_ports"),
+                        auto_forward=body.get("auto_forward", True),
+                    )
+                    save_state(state)
+                    return self._send_json({"ok": True, "node": node})
+
+                if path == "/api/nodes/assign":
+                    nid = body.get("node_id")
+                    norm = op_assign_node_ports(state, nid, body.get("assigned_ports"))
+                    save_state(state)
+                    return self._send_json({"ok": True, "assigned_ports": norm})
+
+                if path == "/api/nodes/auto":
+                    nid = body.get("node_id")
+                    if nid not in state["nodes"]:
+                        return self._send_json({"error": "Node not found"}, 404)
+                    state["nodes"][nid]["auto_forward"] = bool(body.get("auto_forward"))
+                    save_state(state)
+                    return self._send_json({"ok": True})
+
+                if path == "/api/nodes/delete":
+                    nid = body.get("node_id")
+                    if nid == "primary":
+                        raise ValueError("Primary node cannot be deleted; edit its ports instead.")
+                    if nid not in state["nodes"]:
+                        return self._send_json({"error": "Node not found"}, 404)
+                    del state["nodes"][nid]
+                    state["rules"] = [r for r in state["rules"] if r.get("node_id") != nid]
+                    save_state(state)
+                    return self._send_json({"ok": True})
+
+                if path == "/api/gateway/credentials":
+                    new_u = (body.get("username") or "").strip()
+                    new_p = body.get("password") or ""
+                    if len(new_u) < 2 or len(new_p) < 4:
+                        raise ValueError("Username (min 2 chars) and Password (min 4 chars) are required.")
+                    salt, phash = hash_password(new_p)
+                    state["gateway"]["admin_user"] = new_u
+                    state["gateway"]["admin_salt"] = salt
+                    state["gateway"]["admin_pass_hash"] = phash
+                    save_state(state)
+                    return self._send_json({"ok": True})
+
+        except ValueError as ve:
+            return self._send_json({"error": str(ve)}, 400)
+
+        return self._send_json({"error": "Unknown endpoint"}, 404)
+
+
+# ==============================================================================
+# GATEWAY ADMIN TERMINAL CLI HELPER (USED BY `sudo vampire admin` & INSTALLER)
+# ==============================================================================
+def internal_api_call(method, path, payload=None):
+    """Try live HTTP call to local running dashboard so memory + disk stay synced."""
+    state = load_state()
+    dport = state["gateway"].get("dashboard_port", 7500)
+    url = f"http://127.0.0.1:{dport}{path}"
+    data = json.dumps(payload).encode("utf-8") if payload is not None else None
+    req = urllib.request.Request(url, data=data, method=method)
+    req.add_header("X-Vampire-Internal", ensure_internal_key())
+    if data is not None:
+        req.add_header("Content-Type", "application/json")
+    with urllib.request.urlopen(req, timeout=2.0) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def run_cli(args):
+    cmd = args[0] if args else "status"
+
+    if cmd == "init-gateway":
+        # init-gateway <public_ip> <mode> <admin_user> <admin_pass> [first_shared_ports]
+        pub_ip = args[1]
+        mode = args[2] if args[2] in ("dedicated", "shared") else "dedicated"
+        admin_user = args[3] or "admin"
+        admin_pass = args[4] or "vampire123"
+        first_ports = args[5] if len(args) > 5 else ""
+
+        state = load_state() if os.path.exists(STATE_FILE) else default_state()
+        salt, phash = hash_password(admin_pass)
+        gw = state["gateway"]
+        gw["public_ip"] = pub_ip
+        gw["mode"] = mode
+        gw["bind_port"] = 20000
+        gw["dashboard_port"] = 7500
+        gw["success_port"] = 8080
+        gw["admin_user"] = admin_user
+        gw["admin_salt"] = salt
+        gw["admin_pass_hash"] = phash
+
+        if "primary" not in state["nodes"]:
+            state["nodes"]["primary"] = default_state()["nodes"]["primary"]
+
+        if mode == "dedicated":
+            state["nodes"]["primary"]["assigned_ports"] = "0-65535"
+            state["nodes"]["primary"]["auto_forward"] = True
+        else:
+            if first_ports.strip():
+                norm = op_assign_node_ports(state, "primary", first_ports)
+                state["nodes"]["primary"]["assigned_ports"] = norm
+            elif state["nodes"]["primary"]["assigned_ports"] == "0-65535":
+                state["nodes"]["primary"]["assigned_ports"] = "8080,25565"
+            state["nodes"]["primary"]["auto_forward"] = True
+
+        ensure_internal_key()
+        save_state(state)
+        print(json.dumps({
+            "frp_master_token": gw["frp_master_token"],
+            "frp_internal_port": gw["frp_internal_port"],
+            "frp_internal_pass": gw["frp_internal_pass"],
+            "primary_token": state["nodes"]["primary"]["token"],
+            "primary_ports": state["nodes"]["primary"]["assigned_ports"],
+        }))
+        return 0
+
+    if cmd == "summary":
+        try:
+            ov = internal_api_call("GET", "/api/overview")
+        except Exception:
+            st = load_state()
+            ov = {"gateway": st["gateway"], "nodes": st["nodes"], "rules": st["rules"], "node_traffic": {}, "traffic": GLOBAL_TRAFFIC}
+
+        gw = ov["gateway"]
+        print(f"  Gateway IP:     {gw.get('public_ip')}   |   Dashboard: http://{gw.get('public_ip')}:7500")
+        print(f"  IPv4 Mode:      {gw.get('mode', 'dedicated').upper()} IPv4")
+        print(f"  Admin Login:    {gw.get('admin_user') or 'configured'}")
+        print(f"  Reserved Ports: 7500 (FRP/Dashboard) & 20000 (IPv4 Tunnel) -- DO NOT USE")
+        print("-" * 80)
+        print(f"  {'NODE ID':<18} {'NAME':<18} {'STATUS':<10} {'ASSIGNED PORTS':<22} {'TRAFFIC IN/OUT'}")
+        print("-" * 80)
+        now = time.time()
+        for nid, n in ov.get("nodes", {}).items():
+            online = "ONLINE" if (now - (n.get("last_seen") or 0)) < 25 else "WAITING"
+            nt = (ov.get("node_traffic") or {}).get(nid) or {}
+            tin = nt.get("traffic_in", 0) // (1024 * 1024)
+            tout = nt.get("traffic_out", 0) // (1024 * 1024)
+            print(f"  {nid:<18} {n.get('name','')[:17]:<18} {online:<10} {n.get('assigned_ports',''):<22} {tin}MB / {tout}MB")
+        print("-" * 80)
+        return 0
+
+    if cmd == "create-node":
+        # create-node <name> <assigned_ports>
+        name = args[1]
+        ports = args[2]
+        try:
+            res = internal_api_call("POST", "/api/nodes", {"name": name, "assigned_ports": ports, "auto_forward": True})
+            node = res["node"]
+        except urllib.error.HTTPError as he:
+            err = json.loads(he.read().decode("utf-8")).get("error", str(he))
+            print(f"ERROR: {err}", file=sys.stderr)
+            return 1
+        except Exception:
+            state = load_state()
+            node = op_create_node(state, name, ports, True)
+            save_state(state)
+        st = load_state()
+        ip = st["gateway"]["public_ip"]
+        url = st["gateway"].get("install_url", "https://iproute.vampirenodes.in")
+        print(f"\n[OK] Created Node '{node['name']}' (ID: {node['id']})")
+        print(f"  Assigned Ports: {node['assigned_ports']}")
+        print(f"  Node Token:     {node['token']}")
+        print(f"  1-Command Node Setup:")
+        print(f"    curl -sSL {url} | sudo bash -s -- node --server {ip} --token {node['token']}\n")
+        return 0
+
+    if cmd == "assign-ports":
+        nid, ports = args[1], args[2]
+        try:
+            res = internal_api_call("POST", "/api/nodes/assign", {"node_id": nid, "assigned_ports": ports})
+            norm = res["assigned_ports"]
+        except urllib.error.HTTPError as he:
+            err = json.loads(he.read().decode("utf-8")).get("error", str(he))
+            print(f"ERROR: {err}", file=sys.stderr)
+            return 1
+        except Exception:
+            state = load_state()
+            norm = op_assign_node_ports(state, nid, ports)
+            save_state(state)
+        print(f"[OK] Node '{nid}' assigned ports updated to: {norm}")
+        return 0
+
+    if cmd == "set-mode":
+        mode = args[1].lower()
+        try:
+            internal_api_call("POST", "/api/gateway/mode", {"mode": mode})
+        except Exception:
+            state = load_state()
+            state["gateway"]["mode"] = mode
+            save_state(state)
+        print(f"[OK] Gateway IPv4 mode set to: {mode.upper()} IPv4")
+        return 0
+
+    if cmd == "delete-node":
+        nid = args[1]
+        try:
+            internal_api_call("POST", "/api/nodes/delete", {"node_id": nid})
+        except urllib.error.HTTPError as he:
+            err = json.loads(he.read().decode("utf-8")).get("error", str(he))
+            print(f"ERROR: {err}", file=sys.stderr)
+            return 1
+        except Exception:
+            state = load_state()
+            state["nodes"].pop(nid, None)
+            state["rules"] = [r for r in state["rules"] if r.get("node_id") != nid]
+            save_state(state)
+        print(f"[OK] Node '{nid}' removed.")
+        return 0
+
+    if cmd == "set-credentials":
+        u, p = args[1], args[2]
+        try:
+            internal_api_call("POST", "/api/gateway/credentials", {"username": u, "password": p})
+        except Exception:
+            state = load_state()
+            salt, phash = hash_password(p)
+            state["gateway"]["admin_user"] = u
+            state["gateway"]["admin_salt"] = salt
+            state["gateway"]["admin_pass_hash"] = phash
+            save_state(state)
+        print(f"[OK] Dashboard login updated for user '{u}'.")
+        return 0
+
+    if cmd == "add-rule":
+        # add-rule <node_id> <ports> <proto>
+        nid, ports, proto = args[1], args[2], (args[3] if len(args) > 3 else "both")
+        try:
+            res = internal_api_call("POST", "/api/rules", {"node_id": nid, "name": f"CLI {ports}", "ports": ports, "proto": proto})
+            print("[OK] " + res.get("message", "Rule added."))
+        except urllib.error.HTTPError as he:
+            err = json.loads(he.read().decode("utf-8")).get("error", str(he))
+            print(f"ERROR: {err}", file=sys.stderr)
+            return 1
+        return 0
+
+    print(f"Unknown CLI command: {cmd}", file=sys.stderr)
+    return 1
+
+
+def run_server():
+    ensure_internal_key()
+    state = load_state()
+    port = int(os.environ.get("VAMPIRE_DASHBOARD_PORT", state["gateway"].get("dashboard_port", 7500)))
+    bind_addr = os.environ.get("VAMPIRE_DASHBOARD_BIND", "0.0.0.0")
+
+    t = threading.Thread(target=traffic_collector_loop, daemon=True)
+    t.start()
+
+    srv = ThreadedHTTPServer((bind_addr, port), DashboardHandler)
+    print(f"[Vampire Dashboard] Listening on http://{bind_addr}:{port} (Reserved ports: 7500, 20000)")
+    srv.serve_forever()
+
+
+if __name__ == "__main__":
+    if len(sys.argv) > 1 and sys.argv[1] == "cli":
+        sys.exit(run_cli(sys.argv[2:]))
+    run_server()
+VAMPIRE_DASH_PY_EOF
+  chmod +x "$VAMPIRE_DIR/dashboard/vampire_dashboard.py"
+}
+
+deploy_node_agent() {
+  mkdir -p "$VAMPIRE_DIR"
+  cat > "$VAMPIRE_DIR/vampire_node_agent.py" << 'VAMPIRE_AGENT_PY_EOF'
+#!/usr/bin/env python3
+"""
+Vampire Node Sync Agent
+=======================
+Synchronizes a Vampire Node with the Gateway Vampire Dashboard (:7500):
+- Reports active local TCP & UDP listening sockets (excluding reserved 7500 & 20000).
+- Pulls assigned ports & Dashboard port forwarding rules (single, range, 0-Max 0-65535).
+- Hot-reloads `frpc` via local admin API (127.0.0.1:17400) with zero tunnel drops.
+"""
+
+import hashlib
+import json
+import os
+import re
+import secrets
+import socket
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+
+VAMPIRE_DIR = os.environ.get("VAMPIRE_DIR", "/etc/vampire")
+NODE_ENV_FILE = os.path.join(VAMPIRE_DIR, "node.env")
+FRPC_TOML = os.path.join(VAMPIRE_DIR, "frpc.toml")
+FRPC_BIN = os.environ.get("FRPC_BIN", "/usr/local/bin/frpc")
+SKIP_PORTS = {7500, 20000, 17400, 17500}
+
+
+def load_env(path):
+    env = {}
+    if not os.path.exists(path):
+        return env
+    with open(path, "r", encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            env[k.strip()] = v.strip().strip('"').strip("'")
+    return env
+
+
+def scan_listening_ports():
+    found = set()
+    cmds = [["ss", "-tulpn"], ["netstat", "-tulpn"]]
+    output = ""
+    for cmd in cmds:
+        try:
+            res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=3)
+            if res.returncode == 0 and res.stdout:
+                output = res.stdout
+                break
+        except Exception:
+            continue
+
+    for line in output.splitlines():
+        parts = line.split()
+        if len(parts) < 5:
+            continue
+        p0 = parts[0].lower()
+        proto = "tcp" if p0.startswith("tcp") else ("udp" if p0.startswith("udp") else "")
+        if not proto:
+            continue
+        # In `ss -tulpn`, local address:port is column 4 (0-indexed); in `netstat -tulpn`, column 3
+        addr_col = parts[4] if "ss" in (cmds[0][0] if output else "") and not p0.startswith("proto") else parts[3]
+        # Safe fallback: check parts[3] and parts[4] for :<port>
+        for candidate in parts[3:5]:
+            m = re.search(r":(\d+)$", candidate)
+            if m:
+                port = int(m.group(1))
+                if 1 <= port <= 65535 and port not in SKIP_PORTS:
+                    found.add((port, proto))
+                break
+
+    return [{"port": p, "proto": pr} for p, pr in sorted(found)]
+
+
+def build_frpc_toml(gateway_ip, sync_data, node_token, local_pass):
+    srv_port = int(sync_data.get("frp_server_port") or 20000)
+    master_token = sync_data.get("frp_master_token") or ""
+    node_id = sync_data.get("node_id") or "primary"
+    proxies = sync_data.get("proxies") or []
+
+    lines = [
+        "# Auto-generated by Vampire Node Agent — Managed via Vampire Dashboard (:7500)",
+        "# WARNING: Do NOT forward Port 7500 (FRP/Dashboard) or Port 20000 (IPv4 Tunnel)",
+        f'serverAddr = "{gateway_ip}"',
+        f"serverPort = {srv_port}",
+        f'user = "{node_id}"',
+        'auth.method = "token"',
+        f'auth.token = "{master_token}"',
+        f'metadatas.node_token = "{node_token}"',
+        "",
+        "transport.heartbeatInterval = 10",
+        "transport.heartbeatTimeout = 30",
+        "",
+        "[webServer]",
+        'addr = "127.0.0.1"',
+        "port = 17400",
+        'user = "vampire_local"',
+        f'password = "{local_pass}"',
+        "",
+    ]
+
+    for px in proxies:
+        rport = int(px["remotePort"])
+        if rport in SKIP_PORTS:
+            continue
+        lport = int(px.get("localPort") or rport)
+        lip = px.get("localIP") or "127.0.0.1"
+        ptype = px.get("type") or "tcp"
+        pname = px.get("name") or f"port-{rport}-{ptype}"
+        lines.extend([
+            "[[proxies]]",
+            f'name = "{pname}"',
+            f'type = "{ptype}"',
+            f'localIP = "{lip}"',
+            f"localPort = {lport}",
+            f"remotePort = {rport}",
+            "",
+        ])
+
+    return "\n".join(lines)
+
+
+def sync_once(apply_reload=True):
+    env = load_env(NODE_ENV_FILE)
+    gw_ip = env.get("GATEWAY_IP", "")
+    token = env.get("TOKEN", "")
+    dash_port = int(env.get("DASHBOARD_PORT") or 7500)
+    local_pass = env.get("LOCAL_ADMIN_PASS") or "vampire_local_reload"
+
+    if not gw_ip or not token:
+        raise RuntimeError("Missing GATEWAY_IP or TOKEN in /etc/vampire/node.env")
+
+    listening = scan_listening_ports()
+    payload = json.dumps({
+        "token": token,
+        "hostname": socket.gethostname(),
+        "listening": listening,
+    }).encode("utf-8")
+
+    req = urllib.request.Request(
+        f"http://{gw_ip}:{dash_port}/api/node/sync",
+        data=payload,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=5.0) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+
+    new_toml = build_frpc_toml(gw_ip, data, token, local_pass)
+    new_hash = hashlib.sha256(new_toml.encode("utf-8")).hexdigest()
+
+    old_hash = ""
+    if os.path.exists(FRPC_TOML):
+        with open(FRPC_TOML, "rb") as f:
+            old_hash = hashlib.sha256(f.read()).hexdigest()
+
+    if new_hash != old_hash:
+        os.makedirs(VAMPIRE_DIR, exist_ok=True)
+        tmp = FRPC_TOML + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(new_toml)
+        os.replace(tmp, FRPC_TOML)
+        try:
+            os.chmod(FRPC_TOML, 0o600)
+        except OSError:
+            pass
+
+        if apply_reload and os.path.exists(FRPC_BIN):
+            is_active = subprocess.run(
+                ["systemctl", "is-active", "--quiet", "vampire-node"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            ).returncode == 0
+            if is_active:
+                rel = subprocess.run(
+                    [FRPC_BIN, "reload", "-c", FRPC_TOML],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                if rel.returncode != 0:
+                    subprocess.run(["systemctl", "restart", "vampire-node"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    return data
+
+
+def main():
+    if "--once" in sys.argv:
+        try:
+            info = sync_once(apply_reload="--no-reload" not in sys.argv)
+            print(json.dumps({
+                "ok": True,
+                "node_id": info.get("node_id"),
+                "node_name": info.get("node_name"),
+                "gateway_mode": info.get("gateway_mode"),
+                "assigned_ports": info.get("assigned_ports"),
+                "proxy_count": len(info.get("proxies") or []),
+            }))
+            sys.exit(0)
+        except urllib.error.HTTPError as he:
+            try:
+                msg = json.loads(he.read().decode("utf-8")).get("error", str(he))
+            except Exception:
+                msg = str(he)
+            print(json.dumps({"ok": False, "error": msg}))
+            sys.exit(1)
+        except Exception as e:
+            print(json.dumps({"ok": False, "error": str(e)}))
+            sys.exit(1)
+
+    while True:
+        try:
+            sync_once(apply_reload=True)
+        except Exception:
+            pass
+        time.sleep(2.5)
+
+
+if __name__ == "__main__":
+    main()
+VAMPIRE_AGENT_PY_EOF
+  chmod +x "$VAMPIRE_DIR/vampire_node_agent.py"
+}
+
+# ==============================================================================
+# WATCHDOG (AUTO SELF-HEAL)
 # ==============================================================================
 setup_watchdog() {
   log_step "Installing Vampire auto-heal watchdog..."
@@ -141,73 +2645,9 @@ rotate_log() {
   fi
 }
 
-sync_open_ports() {
-  [ -f "$VAMPIRE_DIR/frpc.toml" ] || return 0
-
-  # Scan all listening TCP and UDP ports
-  local open_ports=""
-  if command -v ss >/dev/null 2>&1; then
-    open_ports=$(ss -tulpn 2>/dev/null | awk '
-      NR>1 {
-        proto = ""
-        if ($1 ~ /^tcp/) proto = "tcp"
-        else if ($1 ~ /^udp/) proto = "udp"
-        if (proto != "") {
-          split($5, a, ":")
-          port = a[length(a)]
-          if (port ~ /^[0-9]+$/ && port > 0 && port < 65536 && port != 20000 && port != 7500) {
-            print port ":" proto
-          }
-        }
-      }' | sort -u)
-  elif command -v netstat >/dev/null 2>&1; then
-    open_ports=$(netstat -tulpn 2>/dev/null | awk '
-      NR>2 {
-        proto = ""
-        if ($1 ~ /^tcp/) proto = "tcp"
-        else if ($1 ~ /^udp/) proto = "udp"
-        if (proto != "") {
-          split($4, a, ":")
-          port = a[length(a)]
-          if (port ~ /^[0-9]+$/ && port > 0 && port < 65536 && port != 20000 && port != 7500) {
-            print port ":" proto
-          }
-        }
-      }' | sort -u)
-  fi
-
-  local need_restart=false
-  for item in $open_ports; do
-    [ -n "$item" ] || continue
-    local p="${item%%:*}"
-    local proto="${item##*:}"
-    local proxy_name="port-${p}-${proto}"
-
-    if ! grep -q "remotePort = $p" "$VAMPIRE_DIR/frpc.toml" 2>/dev/null; then
-      cat >> "$VAMPIRE_DIR/frpc.toml" << EOF
-
-# Auto-forwarded online port
-[[proxies]]
-name = "$proxy_name"
-type = "$proto"
-localIP = "127.0.0.1"
-localPort = $p
-remotePort = $p
-EOF
-      need_restart=true
-      log "AUTO-FORWARD: Port $p/$proto is online -> Forwarded to Gateway!"
-    fi
-  done
-
-  if [ "$need_restart" = true ]; then
-    systemctl restart vampire-node >/dev/null 2>&1 || true
-  fi
-}
-
 while true; do
   rotate_log
-  sync_open_ports
-  for svc in vampire-gateway vampire-node frpc frps wg-quick@wg0 vampire-web vampire-app; do
+  for svc in vampire-dashboard vampire-gateway vampire-node vampire-agent wg-quick@wg0 vampire-web vampire-app; do
     if systemctl is-enabled --quiet "$svc" 2>/dev/null; then
       if ! systemctl is-active --quiet "$svc"; then
         log "ALERT: $svc is DOWN. Restarting..."
@@ -215,7 +2655,7 @@ while true; do
       fi
     fi
   done
-  sleep 10
+  sleep 15
 done
 WATCHDOG
 
@@ -240,7 +2680,7 @@ EOF
 
   systemctl daemon-reload
   systemctl enable --now vampire-watchdog >/dev/null 2>&1
-  log_info "Watchdog active -- auto self-healing every 30 seconds!"
+  log_info "Watchdog active -- auto self-healing services 24/7!"
 }
 
 # ==============================================================================
@@ -266,7 +2706,6 @@ apply_247_optimizations() {
 KillUserProcesses=no
 KillExcludeUsers=root
 EOF
-  # Safe reload without dropping active SSH sessions
   systemctl reload systemd-logind >/dev/null 2>&1 || true
   log_info "systemd-logind configured: KillUserProcesses=no"
 
@@ -289,18 +2728,18 @@ setup_app_247() {
   echo -e "${YELLOW}  Convert any game server, website, or bot into a 24/7 auto-restarting service.${NC}\n"
 
   if [ -z "$app_name" ]; then
-    read -rp "  Enter service name (e.g. minecraft, myweb, bot): " app_name
+    tty_read "  Enter service name (e.g. minecraft, myweb, bot): " app_name
   fi
   app_name=$(echo "$app_name" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9_-')
   [ -z "$app_name" ] && app_name="vampire-app"
 
   if [ -z "$app_cmd" ]; then
-    read -rp "  Enter full start command (e.g. java -Xmx4G -jar server.jar nogui): " app_cmd
+    tty_read "  Enter full start command (e.g. java -Xmx4G -jar server.jar nogui): " app_cmd
   fi
   [ -z "$app_cmd" ] && { log_error "Command cannot be empty."; exit 1; }
 
   if [ -z "$app_dir" ]; then
-    read -rp "  Enter working directory [Default: $(pwd)]: " app_dir
+    tty_read "  Enter working directory [Default: $(pwd)]: " app_dir
     app_dir="${app_dir:-$(pwd)}"
   fi
 
@@ -346,8 +2785,6 @@ EOF
 
 setup_247() {
   local subcmd="${1:-}"
-
-  # Make sure /usr/local/bin/vampire is updated on the system
   install_vampire_cmd >/dev/null 2>&1 || true
 
   if [ "$subcmd" = "app" ] || [ "$subcmd" = "service" ]; then
@@ -363,7 +2800,6 @@ setup_247() {
     return
   fi
 
-  # If user passed a quoted command directly: sudo vampire 247 "java -jar server.jar"
   if [ -n "$subcmd" ] && [ "$subcmd" != "all" ]; then
     local run_cmd="$subcmd"
     if [ $# -gt 0 ]; then
@@ -378,12 +2814,11 @@ setup_247() {
   echo -e "${YELLOW}  Locking system so services NEVER stop when SSH closes or VPS reboots.${NC}\n"
 
   apply_247_optimizations
-
   log_step "Verifying auto-healing watchdog & systemd services..."
   setup_watchdog
 
   local any_found=false
-  for svc in vampire-gateway vampire-node frpc frps wg-quick@wg0 vampire-web vampire-app; do
+  for svc in vampire-dashboard vampire-gateway vampire-node vampire-agent wg-quick@wg0 vampire-web vampire-app; do
     if [ -f "/etc/systemd/system/${svc}.service" ] || [ -f "/lib/systemd/system/${svc}.service" ] || systemctl is-enabled --quiet "$svc" 2>/dev/null; then
       systemctl daemon-reload >/dev/null 2>&1 || true
       systemctl enable --now "$svc" >/dev/null 2>&1 || true
@@ -394,68 +2829,144 @@ setup_247() {
   done
 
   if ! $any_found; then
-    log_warn "No active routing tunnel service found yet (vampire-gateway, vampire-node, frpc, or wg0)."
+    log_warn "No active routing tunnel service found yet."
     echo -e "  To set up routing: ${CYAN}sudo vampire gateway${NC} (Gateway) or ${CYAN}sudo vampire node ...${NC} (Node)"
   fi
 
   echo ""
   echo -e "${GREEN}${BOLD}[OK] 24/7 AUTO-CONFIG COMPLETE!${NC}"
-  echo -e "${CYAN}================================================================================${NC}"
-  echo -e "  ${BOLD}Protections Active:${NC}"
-  echo -e "    * SSH Disconnect Shield:  ${GREEN}Active (KillUserProcesses disabled)${NC}"
-  echo -e "    * User Lingering:         ${GREEN}Enabled (processes survive logout)${NC}"
-  echo -e "    * Auto-Heal Watchdog:     ${GREEN}Running (checks every 30s)${NC}"
-  echo -e "    * TCP Keepalive:          ${GREEN}Optimized (no idle timeouts)${NC}"
-  echo -e "    * Boot Auto-Start:        ${GREEN}Enabled in systemd${NC}"
-  echo ""
-  echo -e "  ${BOLD}${YELLOW}Want to run a Game Server / Website / Bot 24/7?${NC}"
-  echo -e "  One-command 24/7 daemonizer:"
-  echo -e "    ${CYAN}sudo vampire 247 run \"java -Xmx4G -jar server.jar nogui\"${NC}"
-  echo -e "    or interactive wizard: ${CYAN}sudo vampire 247 app${NC}"
-  echo -e "    or screen: ${CYAN}screen -S myapp${NC} -> run app -> press ${BOLD}Ctrl+A, D${NC} to detach."
   echo -e "${CYAN}================================================================================${NC}\n"
 }
 
 # ==============================================================================
-# GATEWAY SETUP
+# GATEWAY SETUP (CUSTOM DASHBOARD LOGIN + DEDICATED / SHARED IPv4 CHOICE)
 # ==============================================================================
 setup_gateway() {
+  local dash_user="" dash_pass="" ipv4_mode="" shared_ports=""
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --user|-u)         dash_user="$2";    shift 2 ;;
+      --pass|-p)         dash_pass="$2";    shift 2 ;;
+      --mode|-m)         ipv4_mode="$2";    shift 2 ;;
+      --shared-ports)    shared_ports="$2"; shift 2 ;;
+      *) shift ;;
+    esac
+  done
+
   banner
-  echo -e "${BOLD}${GREEN}=== SETTING UP VAMPIRE GATEWAY (24/7) ===${NC}"
-  echo -e "${YELLOW}  All TCP/UDP traffic will route to your connected node.${NC}\n"
+  echo -e "${BOLD}${GREEN}=== SETTING UP VAMPIRE GATEWAY & CUSTOM PORT DASHBOARD (:7500) ===${NC}"
+  print_reserved_warning
+  echo ""
 
   install_dependencies
-  download_frp "frps"
+  download_engine "frps"
   install_vampire_cmd
+  deploy_dashboard_files
 
   PUBLIC_IP=$(detect_public_ip)
-  log_info "Detected Gateway IP: ${BOLD}$PUBLIC_IP${NC}"
+  log_info "Detected Gateway Public IPv4: ${BOLD}$PUBLIC_IP${NC}"
+  echo ""
 
-  if [ -f "$VAMPIRE_DIR/frps.toml" ] && grep -q "auth.token" "$VAMPIRE_DIR/frps.toml"; then
-    TOKEN=$(grep 'auth.token' "$VAMPIRE_DIR/frps.toml" | head -n1 | sed 's/.*= *"\(.*\)"/\1/')
-    log_info "Reusing existing secure token."
-  else
-    TOKEN=$(openssl rand -hex 16)
-    log_info "Generated new secure token."
+  # 1. Interactive Custom Username & Password for Vampire Dashboard (:7500)
+  echo -e "${CYAN}${BOLD}--- Step 1: Choose Custom Vampire Dashboard Login (Port 7500) ---${NC}"
+  if [ -z "$dash_user" ]; then
+    tty_read "  Enter Dashboard Username [default: admin]: " dash_user
+    dash_user="${dash_user:-admin}"
+  fi
+  if [ -z "$dash_pass" ]; then
+    tty_read "  Enter Dashboard Password (press Enter to auto-generate): " dash_pass true
+    if [ -z "$dash_pass" ]; then
+      dash_pass="Vamp@$(openssl rand -hex 4)"
+      echo -e "  Generated Dashboard Password: ${YELLOW}${BOLD}$dash_pass${NC}"
+    fi
   fi
 
-  mkdir -p "$VAMPIRE_DIR"
-  cat > "$VAMPIRE_DIR/frps.toml" << TOMLEOF
-# Vampire Hosting Gateway Configuration
-bindPort = $DEFAULT_BIND_PORT
-auth.token = "$TOKEN"
+  # 2. Interactive Choice: Dedicated IPv4 vs Shared IPv4
+  echo ""
+  echo -e "${CYAN}${BOLD}--- Step 2: Select Gateway IPv4 Routing Mode ---${NC}"
+  echo -e "  ${BOLD}[1] Dedicated IPv4${NC} — 1 Node gets full IPv4 & 0-Max (0-65535) TCP/UDP port forwarding"
+  echo -e "  ${BOLD}[2] Shared IPv4${NC}    — Share this IPv4 across multiple Nodes; Admin assigns ports via terminal/dashboard"
+  if [ -z "$ipv4_mode" ]; then
+    local mode_choice=""
+    tty_read "  Select Mode [1 = Dedicated IPv4, 2 = Shared IPv4 | default: 1]: " mode_choice
+    if [ "$mode_choice" = "2" ] || [ "${mode_choice,,}" = "shared" ]; then
+      ipv4_mode="shared"
+    else
+      ipv4_mode="dedicated"
+    fi
+  fi
 
-webServer.addr = "0.0.0.0"
-webServer.port = $DASHBOARD_PORT
-webServer.user = "vampire"
-webServer.password = "vampire123"
+  if [ "$ipv4_mode" = "shared" ] && [ -z "$shared_ports" ]; then
+    tty_read "  Initial ports to assign to Primary Node [default: 8080,25565,30000-30050]: " shared_ports
+    shared_ports="${shared_ports:-8080,25565,30000-30050}"
+  fi
+
+  log_step "Initializing Vampire Dashboard state (${ipv4_mode^^} IPv4)..."
+  local init_json
+  init_json=$(python3 "$VAMPIRE_DIR/dashboard/vampire_dashboard.py" cli init-gateway \
+    "$PUBLIC_IP" "$ipv4_mode" "$dash_user" "$dash_pass" "$shared_ports")
+
+  local frp_master_token frp_internal_pass primary_token primary_ports
+  frp_master_token=$(echo "$init_json" | jq -r '.frp_master_token')
+  frp_internal_pass=$(echo "$init_json" | jq -r '.frp_internal_pass')
+  primary_token=$(echo "$init_json" | jq -r '.primary_token')
+  primary_ports=$(echo "$init_json" | jq -r '.primary_ports')
+
+  # 3. Start Custom Vampire Dashboard Service on Port 7500 FIRST (serves UI + FRP plugin guard)
+  cat > /etc/systemd/system/vampire-dashboard.service << SVCEOF
+[Unit]
+Description=Vampire Custom Port Management & Traffic Dashboard (Port 7500)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+Environment=VAMPIRE_DIR=$VAMPIRE_DIR
+Environment=VAMPIRE_DASHBOARD_PORT=$DASHBOARD_PORT
+ExecStart=/usr/bin/python3 $VAMPIRE_DIR/dashboard/vampire_dashboard.py
+Restart=always
+RestartSec=2s
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target
+SVCEOF
+
+  systemctl daemon-reload
+  systemctl enable --now vampire-dashboard >/dev/null 2>&1
+  systemctl restart vampire-dashboard
+  sleep 1
+
+  # 4. Configure Internal Tunnel Engine on Port 20000 (NO stock FRP UI on 7500!)
+  cat > "$VAMPIRE_DIR/frps.toml" << TOMLEOF
+# Vampire Gateway Tunnel Engine (Port 20000)
+# Managed by Custom Vampire Dashboard on Port 7500
+bindPort = $DEFAULT_BIND_PORT
+auth.method = "token"
+auth.token = "$frp_master_token"
+maxPortsPerClient = 0
+
+[webServer]
+addr = "127.0.0.1"
+port = $FRP_INTERNAL_PORT
+user = "vampire_internal"
+password = "$frp_internal_pass"
+
+[[httpPlugins]]
+name = "vampire-port-guard"
+addr = "127.0.0.1:$DASHBOARD_PORT"
+path = "/api/frp/plugin"
+ops = ["Login", "NewProxy"]
 TOMLEOF
+  chmod 600 "$VAMPIRE_DIR/frps.toml"
 
   cat > /etc/systemd/system/vampire-gateway.service << SVCEOF
 [Unit]
-Description=Vampire Hosting -- Gateway 24/7
-After=network-online.target
-Wants=network-online.target
+Description=Vampire Hosting -- IPv4 Tunnel Engine (Port 20000)
+After=network-online.target vampire-dashboard.service
+Wants=network-online.target vampire-dashboard.service
 
 [Service]
 Type=simple
@@ -475,101 +2986,228 @@ SVCEOF
   sleep 1
   systemctl restart vampire-gateway
 
-  # Ensure firewall allows control port and dashboard
-  command -v ufw >/dev/null 2>&1 && ufw allow $DEFAULT_BIND_PORT/tcp && ufw allow $DASHBOARD_PORT/tcp >/dev/null 2>&1 || true
-  command -v iptables >/dev/null 2>&1 && iptables -I INPUT -p tcp --dport $DEFAULT_BIND_PORT -j ACCEPT && iptables -I INPUT -p tcp --dport $DASHBOARD_PORT -j ACCEPT >/dev/null 2>&1 || true
+  # Firewall rules for Tunnel (20000), Vampire Dashboard (7500), and Success Page (8080)
+  if command -v ufw >/dev/null 2>&1; then
+    ufw allow $DEFAULT_BIND_PORT/tcp >/dev/null 2>&1 || true
+    ufw allow $DASHBOARD_PORT/tcp >/dev/null 2>&1 || true
+    ufw allow $SUCCESS_PORT/tcp >/dev/null 2>&1 || true
+  fi
+  if command -v iptables >/dev/null 2>&1; then
+    iptables -C INPUT -p tcp --dport $DEFAULT_BIND_PORT -j ACCEPT 2>/dev/null || iptables -I INPUT -p tcp --dport $DEFAULT_BIND_PORT -j ACCEPT >/dev/null 2>&1 || true
+    iptables -C INPUT -p tcp --dport $DASHBOARD_PORT -j ACCEPT 2>/dev/null || iptables -I INPUT -p tcp --dport $DASHBOARD_PORT -j ACCEPT >/dev/null 2>&1 || true
+    iptables -C INPUT -p tcp --dport $SUCCESS_PORT -j ACCEPT 2>/dev/null || iptables -I INPUT -p tcp --dport $SUCCESS_PORT -j ACCEPT >/dev/null 2>&1 || true
+  fi
 
   cat > "$VAMPIRE_DIR/gateway.env" << ENVEOF
 PUBLIC_IP=$PUBLIC_IP
-TOKEN=$TOKEN
+IPV4_MODE=$ipv4_mode
+ADMIN_USER=$dash_user
 BIND_PORT=$DEFAULT_BIND_PORT
 DASHBOARD_PORT=$DASHBOARD_PORT
-SETUP_DATE=$(date -u +"%Y-%m-%d %H:%M UTC")
+SUCCESS_PORT=$SUCCESS_PORT
+SETUP_DATE="$(date -u +"%Y-%m-%d %H:%M UTC")"
 ENVEOF
+  chmod 600 "$VAMPIRE_DIR/gateway.env"
 
   echo ""
-  echo -e "${GREEN}${BOLD}[OK] VAMPIRE GATEWAY IS LIVE AND ACTIVE (24/7)!${NC}"
+  echo -e "${GREEN}${BOLD}[OK] VAMPIRE GATEWAY & CUSTOM DASHBOARD ARE LIVE (24/7)!${NC}"
   echo -e "${CYAN}================================================================================${NC}"
-  echo -e "${BOLD}${YELLOW}  RUN THIS 1-COMMAND ON YOUR NODE SERVER:${NC}"
+  echo -e "  Gateway IPv4:        ${GREEN}${BOLD}$PUBLIC_IP${NC}  (${PURPLE}${BOLD}${ipv4_mode^^} IPv4${NC})"
+  echo -e "  Vampire Dashboard:   ${CYAN}${BOLD}http://$PUBLIC_IP:$DASHBOARD_PORT${NC}"
+  echo -e "    * Username:        ${YELLOW}${BOLD}$dash_user${NC}"
+  echo -e "    * Password:        ${YELLOW}${BOLD}$dash_pass${NC}"
+  echo -e "  Admin Terminal TUI:  ${CYAN}${BOLD}sudo vampire admin${NC}  (Manage Shared IPv4 nodes & port assignments)"
+  echo -e "  Success Page Port:   ${CYAN}http://$PUBLIC_IP:$SUCCESS_PORT${NC}  (Live once Node connects; 80/443 left free!)"
   echo ""
-  echo -e "  ${GREEN}${BOLD}curl -sSL $INSTALL_URL | sudo bash -s -- node --server $PUBLIC_IP --token $TOKEN${NC}"
+  echo -e "${BOLD}${YELLOW}  RUN THIS 1-COMMAND ON YOUR NODE SERVER (Assigned Ports: $primary_ports):${NC}"
+  echo -e "  ${GREEN}${BOLD}curl -sSL $INSTALL_URL | sudo bash -s -- node --server $PUBLIC_IP --token $primary_token${NC}"
   echo ""
-  echo -e "  Gateway IP:    ${GREEN}${BOLD}$PUBLIC_IP${NC}"
-  echo -e "  Control Port:  ${GREEN}$DEFAULT_BIND_PORT/TCP${NC}"
-  echo -e "  Secret Token:  ${GREEN}$TOKEN${NC}"
-  echo -e "  Dashboard:     ${CYAN}http://$PUBLIC_IP:$DASHBOARD_PORT${NC}  (vampire / vampire123)"
+  print_reserved_warning
   echo -e "${CYAN}================================================================================${NC}\n"
 }
 
 # ==============================================================================
-# NODE SETUP
+# HOSTING ADMIN TERMINAL INTERFACE (`sudo vampire admin`)
+# ==============================================================================
+gateway_admin_cli() {
+  if [ ! -f "$VAMPIRE_DIR/dashboard/vampire_dashboard.py" ]; then
+    log_error "Vampire Gateway is not installed on this machine. Run: sudo vampire gateway"
+    exit 1
+  fi
+
+  local sub="${1:-}"
+  if [ -n "$sub" ]; then
+    shift || true
+    case "$sub" in
+      status|list)
+        banner
+        python3 "$VAMPIRE_DIR/dashboard/vampire_dashboard.py" cli summary
+        return 0
+        ;;
+      create|add-node)
+        python3 "$VAMPIRE_DIR/dashboard/vampire_dashboard.py" cli create-node "${1:-Shared-Node}" "${2:-}"
+        return $?
+        ;;
+      assign)
+        python3 "$VAMPIRE_DIR/dashboard/vampire_dashboard.py" cli assign-ports "${1:-}" "${2:-}"
+        return $?
+        ;;
+      remove|del-node)
+        python3 "$VAMPIRE_DIR/dashboard/vampire_dashboard.py" cli delete-node "${1:-}"
+        return $?
+        ;;
+      mode)
+        python3 "$VAMPIRE_DIR/dashboard/vampire_dashboard.py" cli set-mode "${1:-dedicated}"
+        return $?
+        ;;
+      passwd|credentials)
+        python3 "$VAMPIRE_DIR/dashboard/vampire_dashboard.py" cli set-credentials "${1:-admin}" "${2:-}"
+        return $?
+        ;;
+    esac
+  fi
+
+  # Interactive Hosting Admin Terminal Interface
+  while true; do
+    banner
+    echo -e "${BOLD}${GREEN}=== VAMPIRE GATEWAY — HOSTING ADMIN TERMINAL INTERFACE ===${NC}"
+    python3 "$VAMPIRE_DIR/dashboard/vampire_dashboard.py" cli summary
+    echo ""
+    echo -e "  ${BOLD}[1]${NC} Refresh IPv4 Sharing Status, Nodes & Live Traffic"
+    echo -e "  ${BOLD}[2]${NC} Create New Node & Assign Ports (Generates 1-Command Installer)"
+    echo -e "  ${BOLD}[3]${NC} Assign / Update Allowed Ports for an Existing Node"
+    echo -e "  ${BOLD}[4]${NC} Add TCP/UDP Port Forward Rule (Single, Range, or 0-65535 Max)"
+    echo -e "  ${BOLD}[5]${NC} Revoke / Remove a Node"
+    echo -e "  ${BOLD}[6]${NC} Switch Gateway IPv4 Mode (Dedicated IPv4 <-> Shared IPv4)"
+    echo -e "  ${BOLD}[7]${NC} Change Vampire Dashboard (:7500) Username & Password"
+    echo -e "  ${BOLD}[0]${NC} Exit Admin Terminal"
+    echo ""
+
+    local choice=""
+    tty_read "  Select an option [0-7]: " choice
+    echo ""
+    case "$choice" in
+      1)
+        continue
+        ;;
+      2)
+        local nname="" nports=""
+        tty_read "  Enter new Node Name (e.g. Client-MC-1): " nname
+        tty_read "  Enter Ports/Ranges to assign (e.g. 25565,30000-30050 — NOT 7500 or 20000): " nports
+        python3 "$VAMPIRE_DIR/dashboard/vampire_dashboard.py" cli create-node "${nname:-Node}" "$nports" || true
+        tty_read "  Press Enter to continue..." _pause
+        ;;
+      3)
+        local nid="" nports=""
+        tty_read "  Enter Node ID (from table above, e.g. primary): " nid
+        tty_read "  Enter New Assigned Ports/Ranges (e.g. 25565,30000-30100 or 0-65535): " nports
+        python3 "$VAMPIRE_DIR/dashboard/vampire_dashboard.py" cli assign-ports "$nid" "$nports" || true
+        tty_read "  Press Enter to continue..." _pause
+        ;;
+      4)
+        local nid="" rports="" rproto=""
+        tty_read "  Enter Target Node ID [default: primary]: " nid
+        nid="${nid:-primary}"
+        tty_read "  Enter Port / Range / 0-65535 (do NOT use 7500 or 20000): " rports
+        tty_read "  Enter Protocol [tcp / udp / both | default: both]: " rproto
+        python3 "$VAMPIRE_DIR/dashboard/vampire_dashboard.py" cli add-rule "$nid" "$rports" "${rproto:-both}" || true
+        tty_read "  Press Enter to continue..." _pause
+        ;;
+      5)
+        local nid=""
+        tty_read "  Enter Node ID to revoke: " nid
+        python3 "$VAMPIRE_DIR/dashboard/vampire_dashboard.py" cli delete-node "$nid" || true
+        tty_read "  Press Enter to continue..." _pause
+        ;;
+      6)
+        local mchoice=""
+        tty_read "  Enter Mode ('dedicated' or 'shared'): " mchoice
+        python3 "$VAMPIRE_DIR/dashboard/vampire_dashboard.py" cli set-mode "$mchoice" || true
+        tty_read "  Press Enter to continue..." _pause
+        ;;
+      7)
+        local nu="" np=""
+        tty_read "  Enter New Dashboard Username: " nu
+        tty_read "  Enter New Dashboard Password: " np true
+        python3 "$VAMPIRE_DIR/dashboard/vampire_dashboard.py" cli set-credentials "$nu" "$np" || true
+        tty_read "  Press Enter to continue..." _pause
+        ;;
+      0|q|exit|"")
+        echo -e "  ${GREEN}Exiting Vampire Admin Terminal.${NC}\n"
+        break
+        ;;
+      *)
+        log_warn "Invalid option: $choice"
+        sleep 1
+        ;;
+    esac
+  done
+}
+
+# ==============================================================================
+# NODE SETUP (CONNECTS TO GATEWAY, STARTS SUCCESS PAGE ON 8080, NO 80/443 GRAB)
 # ==============================================================================
 setup_node() {
-  local server_ip="" token="" ports="80,443,25565"
+  local server_ip="" token=""
 
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --server|-s) server_ip="$2"; shift 2 ;;
       --token|-t)  token="$2";     shift 2 ;;
-      --ports|-p)  ports="$2";     shift 2 ;;
       *) shift ;;
     esac
   done
 
   banner
   echo -e "${BOLD}${GREEN}=== SETTING UP VAMPIRE NODE ===${NC}"
-  echo -e "${YELLOW}  Connecting this server to Gateway via TCP...${NC}\n"
+  print_reserved_warning
+  echo ""
 
   if [ -z "$server_ip" ] || [ -z "$token" ]; then
-    log_error "Server IP and Token are required!"
-    echo "  Usage: sudo bash vampire.sh node --server <GATEWAY_IP> --token <TOKEN>"
+    log_error "Gateway IP and Node Token are required!"
+    echo "  Usage: sudo bash vampire.sh node --server <GATEWAY_IP> --token <NODE_TOKEN>"
     exit 1
   fi
 
   install_dependencies
-  download_frp "frpc"
+  download_engine "frpc"
   install_vampire_cmd
+  deploy_node_agent
 
-  log_step "Configuring TCP tunnel to $server_ip:$DEFAULT_BIND_PORT ..."
+  local local_pass
+  local_pass=$(openssl rand -hex 12)
 
   mkdir -p "$VAMPIRE_DIR"
-  cat > "$VAMPIRE_DIR/frpc.toml" << TOMLEOF
-# Vampire Node Client Configuration
-serverAddr = "$server_ip"
-serverPort = $DEFAULT_BIND_PORT
-auth.token = "$token"
+  cat > "$VAMPIRE_DIR/node.env" << ENVEOF
+GATEWAY_IP=$server_ip
+TOKEN=$token
+BIND_PORT=$DEFAULT_BIND_PORT
+DASHBOARD_PORT=$DASHBOARD_PORT
+SUCCESS_PORT=$SUCCESS_PORT
+LOCAL_ADMIN_PASS=$local_pass
+SETUP_DATE="$(date -u +"%Y-%m-%d %H:%M UTC")"
+ENVEOF
+  chmod 600 "$VAMPIRE_DIR/node.env"
 
-transport.heartbeatInterval = 10
-transport.heartbeatTimeout = 30
+  # Start Success Verification Page on Port 8080 (leaves HTTP 80 & HTTPS 443 untouched!)
+  start_test_page_silent
 
-[[proxies]]
-name = "vampire-success"
-type = "tcp"
-localIP = "127.0.0.1"
-localPort = 9090
-remotePort = 9090
+  log_step "Handshaking with Vampire Gateway ($server_ip:$DASHBOARD_PORT)..."
+  local sync_out
+  if ! sync_out=$(python3 "$VAMPIRE_DIR/vampire_node_agent.py" --once --no-reload 2>&1); then
+    log_error "Handshake with Gateway failed: $sync_out"
+    log_error "Ensure Gateway is running v3.0+ and ports $DASHBOARD_PORT & $DEFAULT_BIND_PORT are open."
+    exit 1
+  fi
 
-[[proxies]]
-name = "web-http"
-type = "tcp"
-localIP = "127.0.0.1"
-localPort = 80
-remotePort = 80
-
-[[proxies]]
-name = "web-https"
-type = "tcp"
-localIP = "127.0.0.1"
-localPort = 443
-remotePort = 443
-TOMLEOF
-
-  # Scan and auto-forward every port that is already online on this node
-  sync_open_ports
+  local node_name gw_mode assigned_ports
+  node_name=$(echo "$sync_out" | jq -r '.node_name // "Node"')
+  gw_mode=$(echo "$sync_out" | jq -r '.gateway_mode // "dedicated"')
+  assigned_ports=$(echo "$sync_out" | jq -r '.assigned_ports // "0-65535"')
 
   cat > /etc/systemd/system/vampire-node.service << SVCEOF
 [Unit]
-Description=Vampire Hosting -- Node 24/7
+Description=Vampire Hosting -- Node Tunnel Client (Port 20000)
 After=network-online.target
 Wants=network-online.target
 
@@ -586,44 +3224,48 @@ LimitNOFILE=65535
 WantedBy=multi-user.target
 SVCEOF
 
+  cat > /etc/systemd/system/vampire-agent.service << SVCEOF
+[Unit]
+Description=Vampire Hosting -- Live Port & Dashboard Sync Agent
+After=network-online.target vampire-node.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+Environment=VAMPIRE_DIR=$VAMPIRE_DIR
+Environment=FRPC_BIN=$BIN_DIR/frpc
+ExecStart=/usr/bin/python3 $VAMPIRE_DIR/vampire_node_agent.py
+Restart=always
+RestartSec=3s
+
+[Install]
+WantedBy=multi-user.target
+SVCEOF
+
   systemctl daemon-reload
-  systemctl enable --now vampire-node >/dev/null 2>&1
-  sleep 1
-  systemctl restart vampire-node
-
-  cat > "$VAMPIRE_DIR/node.env" << ENVEOF
-GATEWAY_IP=$server_ip
-TOKEN=$token
-BIND_PORT=$DEFAULT_BIND_PORT
-SETUP_DATE=$(date -u +"%Y-%m-%d %H:%M UTC")
-ENVEOF
-
-  start_test_page_silent
+  systemctl enable --now vampire-node vampire-agent >/dev/null 2>&1
+  systemctl restart vampire-node vampire-agent
   sleep 2
 
   if systemctl is-active --quiet vampire-node; then
     echo ""
     echo -e "${GREEN}${BOLD}[OK] VAMPIRE NODE CONNECTED SUCCESSFULLY (24/7)!${NC}"
     echo -e "${CYAN}================================================================================${NC}"
-    echo -e "  ${BOLD}Your Node is now LIVE on Gateway:${NC} ${GREEN}$server_ip${NC}"
+    echo -e "  Node Name:           ${BOLD}$node_name${NC}"
+    echo -e "  Gateway IPv4:        ${GREEN}${BOLD}$server_ip${NC}  (${PURPLE}${BOLD}${gw_mode^^} IPv4${NC})"
+    echo -e "  Assigned Ports:      ${YELLOW}${BOLD}$assigned_ports${NC}"
+    echo -e "  Port Dashboard:      ${CYAN}${BOLD}http://$server_ip:$DASHBOARD_PORT${NC}  (Manage TCP/UDP, 0-Max & Watch Traffic)"
+    echo -e "  Success Page (:8080):${CYAN}${BOLD}http://$server_ip:$SUCCESS_PORT${NC}  (Ports 80/443 left free for your apps!)"
+    echo -e "  SSH on Port 24:      ${CYAN}sudo vampire setup ssh${NC}"
     echo ""
-    echo -e "  ${GREEN}${BOLD}✓ AUTOMATIC ALL-PORT FORWARDING ACTIVE!${NC}"
-    echo -e "    ${YELLOW}Every port you open on this machine is automatically forwarded in real-time.${NC}"
-    echo -e "    ${YELLOW}Zero manual port commands required &mdash; just start your game or app!${NC}"
-    echo ""
-    echo -e "  Default Services:"
-    echo -e "    Success Page:     ${CYAN}http://$server_ip:9090${NC}"
-    echo -e "    SSH on Port 24:   ${CYAN}sudo vampire setup ssh${NC}"
-    echo -e "    Status & Health:  ${CYAN}sudo vampire status${NC}"
+    print_reserved_warning
     echo -e "${CYAN}================================================================================${NC}\n"
   else
-    log_error "Could not verify node. Check: journalctl -u vampire-node -n 30"
+    log_error "Could not verify node tunnel. Check: journalctl -u vampire-node -n 30"
   fi
 }
 
-# ==============================================================================
-# ADD PORT
-# ==============================================================================
 # ==============================================================================
 # SSH SETUP (PORT 24, ROOT LOGIN, AUTH PASSWORD)
 # ==============================================================================
@@ -632,7 +3274,6 @@ setup_ssh() {
   echo -e "${BOLD}${GREEN}=== SETTING UP SSH ON PORT 24 ===${NC}"
   echo -e "${YELLOW}  Configuring SSH daemon: Port 24, PermitRootLogin=yes, PasswordAuthentication=yes${NC}\n"
 
-  log_step "Checking OpenSSH server installation..."
   if ! command -v sshd >/dev/null 2>&1; then
     log_step "Installing OpenSSH server..."
     if command -v apt-get >/dev/null 2>&1; then
@@ -645,10 +3286,7 @@ setup_ssh() {
     fi
   fi
 
-  log_step "Configuring SSH on Port 24..."
   mkdir -p /etc/ssh /etc/ssh/sshd_config.d
-
-  # Write drop-in config for modern OpenSSH
   cat > /etc/ssh/sshd_config.d/99-vampire-ssh.conf << 'EOF'
 Port 24
 PermitRootLogin yes
@@ -657,11 +3295,8 @@ PubkeyAuthentication yes
 KbdInteractiveAuthentication yes
 EOF
 
-  # Ensure main /etc/ssh/sshd_config also reflects Port 24, PermitRootLogin yes, PasswordAuthentication yes
   if [ -f /etc/ssh/sshd_config ]; then
-    if ! grep -q -E "^Port 24" /etc/ssh/sshd_config; then
-      echo "Port 24" >> /etc/ssh/sshd_config
-    fi
+    grep -q -E "^Port 24" /etc/ssh/sshd_config || echo "Port 24" >> /etc/ssh/sshd_config
     if grep -q -E "^#?PermitRootLogin" /etc/ssh/sshd_config; then
       sed -i -E 's/^#?PermitRootLogin.*/PermitRootLogin yes/' /etc/ssh/sshd_config
     else
@@ -674,7 +3309,6 @@ EOF
     fi
   fi
 
-  # Support Ubuntu 22.10 / 24.04 systemd socket activation if enabled
   if [ -f /lib/systemd/system/ssh.socket ] || [ -f /etc/systemd/system/ssh.socket ]; then
     mkdir -p /etc/systemd/system/ssh.socket.d/
     cat > /etc/systemd/system/ssh.socket.d/listen.conf << 'EOF'
@@ -687,310 +3321,161 @@ EOF
     systemctl restart ssh.socket >/dev/null 2>&1 || true
   fi
 
-  # Root Password Setup (auth password)
   local ROOT_PASS="${1:-}"
   echo ""
   echo -e "${CYAN}--- Root Password Setup (Auth Password) ---${NC}"
   if [ -z "$ROOT_PASS" ]; then
     echo -e "Enter a password for the root user (or press Enter to auto-generate a secure password):"
-    read -rs -p "  Password: " ROOT_PASS </dev/tty 2>/dev/null || true
-    echo ""
+    tty_read "  Password: " ROOT_PASS true
   fi
 
   if [ -z "$ROOT_PASS" ]; then
     ROOT_PASS="Vampire@$(openssl rand -hex 3)!"
     echo "root:$ROOT_PASS" | chpasswd
     echo -e "  Generated root password: ${YELLOW}${BOLD}$ROOT_PASS${NC}"
-    log_info "Root password generated and applied."
   else
     echo "root:$ROOT_PASS" | chpasswd
     log_info "Root password updated successfully."
   fi
 
-  log_step "Restarting SSH service..."
-  systemctl restart ssh >/dev/null 2>&1 || \
-  systemctl restart sshd >/dev/null 2>&1 || \
-  service ssh restart >/dev/null 2>&1 || \
-  service sshd restart >/dev/null 2>&1 || true
-
-  # Firewall rules
+  systemctl restart ssh >/dev/null 2>&1 || systemctl restart sshd >/dev/null 2>&1 || service ssh restart >/dev/null 2>&1 || true
   command -v ufw >/dev/null 2>&1 && ufw allow 24/tcp >/dev/null 2>&1 || true
   command -v iptables >/dev/null 2>&1 && iptables -I INPUT -p tcp --dport 24 -j ACCEPT >/dev/null 2>&1 || true
 
-  # If running on a Node with vampire tunnel, forward port 24 automatically
-  if [ -f "$VAMPIRE_DIR/frpc.toml" ]; then
-    log_step "Forwarding port 24 through Vampire tunnel..."
-    if ! grep -q "\"port-24-tcp\"\|\"vampire-ssh-24\"" "$VAMPIRE_DIR/frpc.toml"; then
-      cat >> "$VAMPIRE_DIR/frpc.toml" << 'PORTEOF'
-
-# Vampire SSH Port 24
-[[proxies]]
-name = "vampire-ssh-24"
-type = "tcp"
-localIP = "127.0.0.1"
-localPort = 24
-remotePort = 24
-PORTEOF
-      systemctl restart vampire-node >/dev/null 2>&1 || true
-      log_info "Port 24 forwarded to Gateway."
-    fi
-  fi
-
-  # Detect public IP to provide the exact command
-  local pub_ip=""
   if [ -f "$VAMPIRE_DIR/node.env" ]; then
-    pub_ip=$(grep '^GATEWAY_IP=' "$VAMPIRE_DIR/node.env" | head -1 | cut -d'=' -f2 | tr -d '"')
+    add_port 24 tcp || true
   fi
-  if [ -z "$pub_ip" ] && [ -f "$VAMPIRE_DIR/gateway.env" ]; then
-    pub_ip=$(grep '^PUBLIC_IP=' "$VAMPIRE_DIR/gateway.env" | head -1 | cut -d'=' -f2 | tr -d '"')
-  fi
-  if [ -z "$pub_ip" ]; then
-    pub_ip=$(detect_public_ip)
-  fi
+
+  local pub_ip=""
+  [ -f "$VAMPIRE_DIR/node.env" ] && pub_ip=$(grep '^GATEWAY_IP=' "$VAMPIRE_DIR/node.env" | head -1 | cut -d'=' -f2 | tr -d '"')
+  [ -z "$pub_ip" ] && [ -f "$VAMPIRE_DIR/gateway.env" ] && pub_ip=$(grep '^PUBLIC_IP=' "$VAMPIRE_DIR/gateway.env" | head -1 | cut -d'=' -f2 | tr -d '"')
+  [ -z "$pub_ip" ] && pub_ip=$(detect_public_ip)
 
   echo ""
   echo -e "${GREEN}${BOLD}[OK] SSH SETUP COMPLETE ON PORT 24!${NC}"
-  echo -e "${CYAN}================================================================================${NC}"
-  echo -e "  ${BOLD}Connect to your server via SSH:${NC}"
-  echo ""
-  echo -e "    ${GREEN}${BOLD}ssh root@${pub_ip} -p 24${NC}"
-  echo ""
-  echo -e "  Configured settings:"
-  echo -e "    * Port:                   ${CYAN}24${NC}"
-  echo -e "    * PermitRootLogin:        ${GREEN}yes${NC}"
-  echo -e "    * PasswordAuthentication: ${GREEN}yes${NC}"
-  echo -e "    * Tunnel Route:           ${GREEN}Port 24 -> ${pub_ip}:24${NC}"
-  echo -e "${CYAN}================================================================================${NC}\n"
+  echo -e "  Connect via: ${GREEN}${BOLD}ssh root@${pub_ip} -p 24${NC}\n"
 }
 
 # ==============================================================================
-# ADD PORT / ALL PORTS
+# ADD / REMOVE PORTS (SYNCED WITH VAMPIRE DASHBOARD :7500)
 # ==============================================================================
 add_port() {
   local port="${1:-}" proto="${2:-both}"
 
   if [ -z "$port" ]; then
-    echo -e "${RED}Usage: sudo vampire add <port|all> [tcp|udp|both]${NC}"
-    echo "  Examples:"
-    echo "    sudo vampire add all"
-    echo "    sudo vampire add 7777"
-    echo "    sudo vampire add 30120 tcp"
-    echo "    sudo vampire add 8211  udp"
+    echo -e "${RED}Usage: sudo vampire add <port|range|0-65535|all> [tcp|udp|both]${NC}"
+    print_reserved_warning
     exit 1
   fi
 
-  [ -f "$VAMPIRE_DIR/frpc.toml" ] || { log_error "Vampire Node not installed."; exit 1; }
-
-  # Handle "all" ports forwarding
-  if [ "$port" = "all" ]; then
-    log_step "Scanning and auto-forwarding ALL online/listening ports..."
-    sync_open_ports
-    systemctl restart vampire-node
-    log_info "ALL online ports on this machine are now forwarded to Gateway!"
-    return 0
+  if [ "$port" = "7500" ]; then
+    log_error "⚠️ WARNING: Port 7500 CANNOT be used — it is reserved for our FRP / Vampire Dashboard!"
+    exit 1
+  fi
+  if [ "$port" = "20000" ]; then
+    log_error "⚠️ WARNING: Port 20000 CANNOT be used — it is reserved to run the IPv4 Routing Tunnel!"
+    exit 1
   fi
 
-  if grep -q "\"port-${port}-tcp\"\|\"port-${port}-udp\"" "$VAMPIRE_DIR/frpc.toml" 2>/dev/null; then
-    log_warn "Port $port already configured. Restarting..."
-    systemctl restart vampire-node
-    log_info "Port $port active."; return 0
+  local spec="$port"
+  [ "$spec" = "all" ] || [ "$spec" = "0-max" ] && spec="0-65535"
+
+  if [ -f "$VAMPIRE_DIR/node.env" ]; then
+    # shellcheck disable=SC1090
+    source "$VAMPIRE_DIR/node.env"
+    local resp http_code
+    resp=$(curl -sS -w "\n%{http_code}" -X POST "http://${GATEWAY_IP}:${DASHBOARD_PORT:-7500}/api/rules" \
+      -H "Content-Type: application/json" \
+      -H "X-Vampire-Token: ${TOKEN}" \
+      -d "{\"name\":\"CLI ${spec}\",\"proto\":\"${proto}\",\"ports\":\"${spec}\"}" 2>/dev/null || true)
+    http_code=$(echo "$resp" | tail -n1)
+    local body; body=$(echo "$resp" | sed '$d')
+    if [ "$http_code" = "200" ]; then
+      python3 "$VAMPIRE_DIR/vampire_node_agent.py" --once >/dev/null 2>&1 || true
+      log_info "$(echo "$body" | jq -r '.message // "Port rule synced & live!"')"
+      return 0
+    else
+      log_error "$(echo "$body" | jq -r '.error // "Failed to add port rule on Gateway"')"
+      exit 1
+    fi
+  elif [ -f "$VAMPIRE_DIR/dashboard/vampire_dashboard.py" ]; then
+    python3 "$VAMPIRE_DIR/dashboard/vampire_dashboard.py" cli add-rule "primary" "$spec" "$proto"
+    return $?
+  else
+    log_error "Neither Vampire Node nor Gateway is installed on this server."
+    exit 1
   fi
-
-  log_step "Forwarding port $port ($proto)..."
-
-  if [ "$proto" = "tcp" ] || [ "$proto" = "both" ]; then
-    cat >> "$VAMPIRE_DIR/frpc.toml" << PORTEOF
-
-# Added: $(date -u +"%Y-%m-%d %H:%M UTC")
-[[proxies]]
-name = "port-${port}-tcp"
-type = "tcp"
-localIP = "127.0.0.1"
-localPort = $port
-remotePort = $port
-PORTEOF
-  fi
-
-  if [ "$proto" = "udp" ] || [ "$proto" = "both" ]; then
-    cat >> "$VAMPIRE_DIR/frpc.toml" << PORTEOF
-
-[[proxies]]
-name = "port-${port}-udp"
-type = "udp"
-localIP = "127.0.0.1"
-localPort = $port
-remotePort = $port
-PORTEOF
-  fi
-
-  systemctl restart vampire-node
-  log_info "Port ${BOLD}$port ($proto)${NC} is now live 24/7!"
 }
 
-# ==============================================================================
-# REMOVE PORT
-# ==============================================================================
 remove_port() {
   local port="${1:-}"
   [ -n "$port" ] || { echo -e "${RED}Usage: sudo vampire remove <port|all>${NC}"; exit 1; }
-  [ -f "$VAMPIRE_DIR/frpc.toml" ] || { log_error "Vampire Node not installed."; exit 1; }
 
-  if [ "$port" = "all" ]; then
-    python3 - "$VAMPIRE_DIR/frpc.toml" << 'PYEOF'
-import sys, re
-f = sys.argv[1]
-txt = open(f).read()
-txt = re.sub(r'\n*# Added: ALL PORTS FORWARDING[\s\S]*?\{\{- end \}\}', '', txt)
-open(f, 'w').write(txt.strip() + '\n')
-print("Removed all-ports forwarding range from config.")
-PYEOF
-    systemctl restart vampire-node
-    log_info "All-ports forwarding removed and service restarted."
-    return 0
-  fi
-
-  python3 - "$VAMPIRE_DIR/frpc.toml" "$port" << 'PYEOF'
-import sys, re
-f = sys.argv[1]; p = sys.argv[2]
-txt = open(f).read()
-txt = re.sub(r'\n*# Added:.*\n(\[\[proxies\]\]\nname = "port-' + re.escape(p) + r'-(?:tcp|udp)".*?)(?=\n\[|\Z)', '', txt, flags=re.DOTALL)
-txt = re.sub(r'\n*\[\[proxies\]\]\nname = "port-' + re.escape(p) + r'-(?:tcp|udp)".*?(?=\n\[|\Z)', '', txt, flags=re.DOTALL)
-open(f,'w').write(txt.strip()+'\n')
-print(f"Removed port {p} from config.")
-PYEOF
-
-  systemctl restart vampire-node
-  log_info "Port $port removed and service restarted."
-}
-
-# ==============================================================================
-# STATUS
-# ==============================================================================
-show_status() {
-  banner
-  echo -e "${BOLD}=== Vampire System Health =======================================================${NC}\n"
-
-  local is_gw=false is_node=false
-
-  if systemctl is-active --quiet vampire-gateway 2>/dev/null; then
-    is_gw=true
-    echo -e "  ${GREEN}[RUNNING]${NC} ${BOLD}Vampire Gateway${NC}"
-    [ -f "$VAMPIRE_DIR/gateway.env" ] && { source "$VAMPIRE_DIR/gateway.env" 2>/dev/null || true
-      echo -e "    Gateway IP: ${CYAN}${PUBLIC_IP:-?}${NC}"
-      echo -e "    Dashboard:  ${CYAN}http://${PUBLIC_IP:-?}:${DASHBOARD_PORT:-7500}${NC}"
-    }
-    echo ""
+  if [ -f "$VAMPIRE_DIR/node.env" ]; then
+    # shellcheck disable=SC1090
+    source "$VAMPIRE_DIR/node.env"
+    curl -sS -X POST "http://${GATEWAY_IP}:${DASHBOARD_PORT:-7500}/api/rules/delete" \
+      -H "Content-Type: application/json" \
+      -H "X-Vampire-Token: ${TOKEN}" \
+      -d "{\"port\":\"${port}\"}" >/dev/null 2>&1 || true
+    python3 "$VAMPIRE_DIR/vampire_node_agent.py" --once >/dev/null 2>&1 || true
+    log_info "Removed port rule '$port' and hot-reloaded tunnel."
   else
-    echo -e "  [STOPPED] Vampire Gateway"
-  fi
-
-  if systemctl is-active --quiet vampire-node 2>/dev/null; then
-    is_node=true
-    echo -e "  ${GREEN}[RUNNING]${NC} ${BOLD}Vampire Node${NC}"
-    [ -f "$VAMPIRE_DIR/node.env" ] && { source "$VAMPIRE_DIR/node.env" 2>/dev/null || true
-      echo -e "    Connected Gateway IP: ${CYAN}${GATEWAY_IP:-?}${NC}"
-      echo -e "    Success Page:         ${CYAN}http://${GATEWAY_IP:-?}:9090${NC}"
-    }
-    echo ""
-    if [ -f "$VAMPIRE_DIR/frpc.toml" ]; then
-      echo -e "  ${BOLD}Active Routes:${NC}"
-      grep -E '^name = |^remotePort = ' "$VAMPIRE_DIR/frpc.toml" 2>/dev/null | \
-        paste - - | awk '{gsub(/"/, ""); print "    * " $3 "  ->  Port " $6}' || true
-      if grep -q "all-ports-tcp" "$VAMPIRE_DIR/frpc.toml" 2>/dev/null; then
-        echo -e "    * ${GREEN}ALL PORTS (1-65535 TCP & UDP) ACTIVE${NC}"
-      fi
-      echo ""
-    fi
-  else
-    echo -e "  [STOPPED] Vampire Node"
-  fi
-
-  systemctl is-active --quiet vampire-watchdog 2>/dev/null && \
-    echo -e "  ${GREEN}[RUNNING]${NC} Vampire Watchdog (Auto Self-Heal)" || true
-  systemctl is-active --quiet vampire-web 2>/dev/null && \
-    echo -e "  ${GREEN}[RUNNING]${NC} Vampire Success Page (Port 9090)" || true
-
-  echo ""
-  if ! $is_gw && ! $is_node; then
-    echo -e "  ${YELLOW}No active Vampire service.${NC}"
-    echo -e "    Gateway:  sudo vampire gateway"
-    echo -e "    Node:     sudo vampire node --server <IP> --token <TOKEN>"
-  fi
-  echo -e "${BOLD}================================================================================${NC}\n"
-}
-
-# ==============================================================================
-# LOGS
-# ==============================================================================
-show_logs() {
-  local svc="${1:-}"
-  if systemctl is-active --quiet vampire-gateway 2>/dev/null && [ -z "$svc" -o "$svc" = "gateway" ]; then
-    echo -e "${CYAN}${BOLD}=== Vampire Gateway Logs ===${NC}"
-    journalctl -u vampire-gateway -n 60 --no-pager
-  elif systemctl is-active --quiet vampire-node 2>/dev/null && [ -z "$svc" -o "$svc" = "node" ]; then
-    echo -e "${CYAN}${BOLD}=== Vampire Node Logs ===${NC}"
-    journalctl -u vampire-node -n 60 --no-pager
-  else
-    log_warn "No active service. Try: journalctl -u vampire-node -n 50 --no-pager"
+    log_warn "Manage rules from the Gateway Dashboard (:7500) or run on a connected Node."
   fi
 }
 
 # ==============================================================================
-# UPDATE
-# ==============================================================================
-do_update() {
-  banner
-  log_step "Checking for Vampire updates..."
-  local new_ver
-  new_ver=$(curl -sSL "https://raw.githubusercontent.com/akashdevme/vampire-ip-routing/main/vampire.sh" 2>/dev/null | grep 'VAMPIRE_VERSION=' | head -1 | cut -d'"' -f2 || curl -sSL "$INSTALL_URL" 2>/dev/null | grep 'VAMPIRE_VERSION=' | head -1 | cut -d'"' -f2 || echo "unknown")
-  log_step "Downloading latest Vampire script..."
-  if curl -sSL "https://raw.githubusercontent.com/akashdevme/vampire-ip-routing/main/vampire.sh" -o "$BIN_DIR/vampire" 2>/dev/null || curl -sSL "$INSTALL_URL" -o "$BIN_DIR/vampire" 2>/dev/null; then
-    chmod +x "$BIN_DIR/vampire"
-    log_info "Updated to latest Vampire (v${new_ver:-$VAMPIRE_VERSION}) successfully!"
-  else
-    log_error "Failed to download update."
-  fi
-}
-
-# ==============================================================================
-# ==============================================================================
-# SUCCESS PAGE (Port 9090)
+# SUCCESS VERIFICATION PAGE (PORT 8080 — LEAVES 80/443 FREE!)
 # ==============================================================================
 start_test_page_silent() {
   mkdir -p /var/www/vampire
-  cat > /var/www/vampire/index.html << 'FBHTML'
-<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><title>Vampire Routing Active</title>
-<style>body{background:#09090e;color:#e5e5f0;font-family:sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0}
-.c{background:rgba(18,18,28,.85);border:1px solid rgba(168,85,247,.35);border-radius:24px;padding:40px;text-align:center;max-width:520px;box-shadow:0 20px 50px rgba(0,0,0,0.8)}
-h1{background:linear-gradient(135deg,#fff 30%,#c084fc 70%,#f43f5e 100%);-webkit-background-clip:text;-webkit-text-fill-color:transparent;font-size:2.2rem;margin:12px 0}
-.b{display:inline-flex;align-items:center;gap:8px;background:rgba(34,197,94,.15);border:1px solid rgba(34,197,94,.4);color:#4ade80;padding:6px 16px;border-radius:999px;font-size:.85rem;font-weight:700}
-.d{width:8px;height:8px;background:#22c55e;border-radius:50%;box-shadow:0 0 10px #22c55e;animation:p 2s infinite}
-@keyframes p{50%{opacity:.4}}p{color:#94a3b8;margin-top:12px;font-size:.95rem;line-height:1.6}
+  local gw_ip="GATEWAY_IP"
+  [ -f "$VAMPIRE_DIR/node.env" ] && gw_ip=$(grep '^GATEWAY_IP=' "$VAMPIRE_DIR/node.env" | head -1 | cut -d'=' -f2 | tr -d '"')
+  [ "$gw_ip" = "GATEWAY_IP" ] && [ -f "$VAMPIRE_DIR/gateway.env" ] && gw_ip=$(grep '^PUBLIC_IP=' "$VAMPIRE_DIR/gateway.env" | head -1 | cut -d'=' -f2 | tr -d '"')
+
+  cat > /var/www/vampire/index.html << FBHTML
+<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1.0">
+<title>Vampire IP Routing Active — Port 8080</title>
+<style>body{background:#07070c;color:#f1f5f9;font-family:system-ui,-apple-system,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:16px}
+.c{background:rgba(15,15,26,.94);border:1px solid rgba(168,85,247,.35);border-radius:24px;padding:38px;text-align:center;max-width:560px;box-shadow:0 24px 60px rgba(0,0,0,0.85)}
+h1{background:linear-gradient(135deg,#fff 25%,#c084fc 65%,#f43f5e 100%);-webkit-background-clip:text;-webkit-text-fill-color:transparent;font-size:2.1rem;margin:12px 0}
+.b{display:inline-flex;align-items:center;gap:8px;background:rgba(34,197,94,.15);border:1px solid rgba(34,197,94,.4);color:#4ade80;padding:6px 16px;border-radius:999px;font-size:.82rem;font-weight:700}
+.d{width:8px;height:8px;background:#22c55e;border-radius:50%;box-shadow:0 0 10px #22c55e}
+p{color:#94a3b8;margin-top:10px;font-size:.94rem;line-height:1.6}
 code{background:rgba(168,85,247,0.18);color:#c084fc;padding:3px 8px;border-radius:6px;font-family:monospace}
-.box{background:#07070f;border:1px solid rgba(168,85,247,0.2);border-radius:12px;padding:14px;margin-top:18px;text-align:left;font-family:monospace;font-size:.84rem;color:#cbd5e1;line-height:1.8}
+.box{background:#040409;border:1px solid rgba(168,85,247,0.24);border-radius:12px;padding:14px;margin-top:18px;text-align:left;font-family:monospace;font-size:.83rem;color:#cbd5e1;line-height:1.85}
+.warn{background:rgba(245,158,11,.12);border:1px solid rgba(245,158,11,.45);border-radius:12px;padding:12px;margin-top:14px;text-align:left;font-size:.82rem;color:#fde68a}
+.btn{display:inline-block;margin-top:18px;background:#7e22ce;color:#fff;text-decoration:none;padding:10px 22px;border-radius:10px;font-weight:700;font-size:.9rem}
 </style></head>
-<body><div class="c"><div class="b"><div class="d"></div>Success &mdash; Routing Active 24/7 (Port 9090)</div>
-<h1>Vampire Routing</h1>
-<p>Your server is now successfully routed through the Gateway.</p>
+<body><div class="c"><div class="b"><div class="d"></div>Success &mdash; Vampire Routing Active (Port 8080)</div>
+<h1>🦇 Vampire IP Routing</h1>
+<p>Your server is live! Ports <code>80</code> &amp; <code>443</code> were left completely free so you never have HTTP/HTTPS conflicts.</p>
+<a class="btn" href="http://${gw_ip}:7500" target="_blank">Open Vampire Port Dashboard (:7500)</a>
 <div class="box">
-&bull; Forward all ports: <code>sudo vampire add all</code><br>
-&bull; Setup SSH port 24: <code>sudo vampire setup ssh</code><br>
-&bull; Add custom port: <code>sudo vampire add &lt;port&gt;</code><br>
-&bull; Check status: <code>sudo vampire status</code>
+&bull; Port Dashboard (TCP/UDP &amp; 0-Max): <code>http://${gw_ip}:7500</code><br>
+&bull; Gateway Admin Terminal: <code>sudo vampire admin</code><br>
+&bull; Forward 0-Max All Ports: <code>sudo vampire add 0-65535 both</code><br>
+&bull; Setup SSH on Port 24: <code>sudo vampire setup ssh</code>
 </div>
-<p style="color:#a855f7;margin-top:18px;font-size:.85rem">Powered by vampirenodes.in</p></div></body></html>
+<div class="warn">
+<strong>⚠️ Reserved System Ports — Do NOT Use:</strong><br>
+&bull; <strong>Port 7500</strong> — Reserved for our FRP / Vampire Dashboard<br>
+&bull; <strong>Port 20000</strong> — Reserved to run the IPv4 Tunnel
+</div>
+<p style="color:#a855f7;margin-top:16px;font-size:.82rem">Powered by vampirenodes.in</p></div></body></html>
 FBHTML
 
   cat > /etc/systemd/system/vampire-web.service << SVCEOF
 [Unit]
-Description=Vampire Hosting -- Success Page Port 9090
+Description=Vampire Hosting -- Success Verification Page (Port $SUCCESS_PORT)
 After=network.target
 
 [Service]
 Type=simple
 User=root
 WorkingDirectory=/var/www/vampire
-ExecStart=/usr/bin/python3 -m http.server 9090
+ExecStart=/usr/bin/python3 -m http.server $SUCCESS_PORT
 Restart=always
 RestartSec=5s
 
@@ -1005,39 +3490,112 @@ SVCEOF
 
 start_test_page() {
   banner
-  log_step "Starting success page on Port 9090..."
+  log_step "Starting success verification page on Port $SUCCESS_PORT..."
   start_test_page_silent
-  log_info "Success page LIVE 24/7! Open: http://$(detect_public_ip):9090"
+  log_info "Success page LIVE 24/7! Open: http://$(detect_public_ip):$SUCCESS_PORT"
+}
+
+# ==============================================================================
+# STATUS & LOGS
+# ==============================================================================
+show_status() {
+  banner
+  echo -e "${BOLD}=== Vampire System Health =======================================================${NC}\n"
+
+  local is_gw=false is_node=false
+
+  if systemctl is-active --quiet vampire-dashboard 2>/dev/null; then
+    echo -e "  ${GREEN}[RUNNING]${NC} ${BOLD}Vampire Custom Dashboard (Port $DASHBOARD_PORT)${NC}"
+  fi
+
+  if systemctl is-active --quiet vampire-gateway 2>/dev/null; then
+    is_gw=true
+    echo -e "  ${GREEN}[RUNNING]${NC} ${BOLD}Vampire Gateway Tunnel (Port $DEFAULT_BIND_PORT)${NC}"
+    echo ""
+    [ -f "$VAMPIRE_DIR/dashboard/vampire_dashboard.py" ] && python3 "$VAMPIRE_DIR/dashboard/vampire_dashboard.py" cli summary || true
+    echo ""
+  fi
+
+  if systemctl is-active --quiet vampire-node 2>/dev/null; then
+    is_node=true
+    echo -e "  ${GREEN}[RUNNING]${NC} ${BOLD}Vampire Node Tunnel${NC}"
+    if [ -f "$VAMPIRE_DIR/node.env" ]; then
+      # shellcheck disable=SC1090
+      source "$VAMPIRE_DIR/node.env" 2>/dev/null || true
+      echo -e "    Gateway IP:      ${CYAN}${GATEWAY_IP:-?}${NC}"
+      echo -e "    Port Dashboard:  ${CYAN}http://${GATEWAY_IP:-?}:${DASHBOARD_PORT:-7500}${NC}"
+      echo -e "    Success Page:    ${CYAN}http://${GATEWAY_IP:-?}:${SUCCESS_PORT:-8080}${NC}"
+    fi
+    echo ""
+    if [ -f "$VAMPIRE_DIR/frpc.toml" ]; then
+      echo -e "  ${BOLD}Active Forwarded Proxies:${NC}"
+      grep -E '^name = |^type = |^remotePort = ' "$VAMPIRE_DIR/frpc.toml" 2>/dev/null | \
+        paste - - - | awk '{gsub(/"/, ""); print "    * " $3 " (" toupper($6) ") -> Public Port " $9}' | head -n 40 || true
+      echo ""
+    fi
+  fi
+
+  systemctl is-active --quiet vampire-agent 2>/dev/null && \
+    echo -e "  ${GREEN}[RUNNING]${NC} Vampire Live Sync Agent (Zero-Downtime Reload)" || true
+  systemctl is-active --quiet vampire-watchdog 2>/dev/null && \
+    echo -e "  ${GREEN}[RUNNING]${NC} Vampire Watchdog (Auto Self-Heal)" || true
+  systemctl is-active --quiet vampire-web 2>/dev/null && \
+    echo -e "  ${GREEN}[RUNNING]${NC} Vampire Success Page (Port $SUCCESS_PORT)" || true
+
+  echo ""
+  print_reserved_warning
+  if ! $is_gw && ! $is_node; then
+    echo -e "\n  ${YELLOW}No active Vampire tunnel yet.${NC}"
+    echo -e "    Gateway:  sudo vampire gateway"
+    echo -e "    Node:     sudo vampire node --server <IP> --token <TOKEN>"
+  fi
+  echo -e "\n${BOLD}================================================================================${NC}\n"
+}
+
+show_logs() {
+  local svc="${1:-}"
+  if [ "$svc" = "dashboard" ]; then
+    journalctl -u vampire-dashboard -n 60 --no-pager
+  elif systemctl is-active --quiet vampire-gateway 2>/dev/null && [ -z "$svc" -o "$svc" = "gateway" ]; then
+    echo -e "${CYAN}${BOLD}=== Vampire Gateway & Dashboard Logs ===${NC}"
+    journalctl -u vampire-dashboard -u vampire-gateway -n 60 --no-pager
+  elif systemctl is-active --quiet vampire-node 2>/dev/null && [ -z "$svc" -o "$svc" = "node" ]; then
+    echo -e "${CYAN}${BOLD}=== Vampire Node & Sync Agent Logs ===${NC}"
+    journalctl -u vampire-node -u vampire-agent -n 60 --no-pager
+  else
+    log_warn "No active service. Try: journalctl -u vampire-dashboard -n 50 --no-pager"
+  fi
+}
+
+do_update() {
+  banner
+  log_step "Downloading latest Vampire script..."
+  if curl -sSL "https://raw.githubusercontent.com/VampireHQ/vampire-ip-routing/main/vampire.sh" -o "$BIN_DIR/vampire" 2>/dev/null || curl -sSL "$INSTALL_URL" -o "$BIN_DIR/vampire" 2>/dev/null; then
+    chmod +x "$BIN_DIR/vampire"
+    log_info "Updated Vampire CLI successfully!"
+  else
+    log_error "Failed to download update."
+  fi
 }
 
 # ==============================================================================
 # GEMINI AI ASSISTANT
 # ==============================================================================
-GEMINI_SYSTEM_PROMPT="You are Vampire AI, the official technical support bot for VampireHosting (vampirenodes.in). VampireHosting uses FRP (fast reverse proxy) to route cheap, high-RAM private VPSs (NAT VPS, LXC containers, IPv6-only VPS) through a public IPv4 gateway using persistent TCP tunnels for 24/7 uptime. The key commands are: 'sudo vampire gateway' (on public VPS), 'sudo vampire node --server <IP> --token <TOKEN>' (on private VPS), 'sudo vampire add <port>' (forward extra ports), 'sudo vampire 247' (auto-configure 24/7 uptime & anti-SSH-disconnect), 'sudo vampire ai' (this assistant), 'sudo vampire status' (health check), 'sudo vampire logs' (view logs). Provide concise, accurate, copy-paste-ready Linux bash commands for: server setup, port forwarding, firewall (ufw/iptables), game server hosting (Minecraft 25565, FiveM 30120, Palworld 8211, Rust 28015, Pterodactyl wings), nginx reverse proxy, SSL/TLS (certbot), and debugging tunnels."
+GEMINI_SYSTEM_PROMPT="You are Vampire AI, the official technical support bot for VampireHosting (vampirenodes.in). Vampire v3.0 features a Custom Multi-Feature Vampire Dashboard on port 7500 (custom username/password chosen on gateway install), Dedicated IPv4 vs Shared IPv4 node allocation managed via 'sudo vampire admin' or the web dashboard (:7500), TCP & UDP port forwarding including 0-Max (0-65535) all-ports with live per-port traffic & speed monitoring, and a Success Verification Page on port 8080 (leaving ports 80 & 443 free). Always warn users NEVER to forward or bind apps to port 7500 (reserved for Vampire FRP/Dashboard) or port 20000 (reserved to run the IPv4 tunnel)."
 
 call_gemini() {
   local api_key="$1" query="$2"
   echo -e "\n  ${PURPLE}${DIM}Vampire AI is thinking...${NC}"
-
   local payload
-  payload=$(jq -n \
-    --arg sys "$GEMINI_SYSTEM_PROMPT" \
-    --arg q   "$query" \
-    '{ system_instruction:{parts:[{text:$sys}]},
-       contents:[{role:"user",parts:[{text:$q}]}],
-       generationConfig:{temperature:0.3,maxOutputTokens:1024} }')
-
+  payload=$(jq -n --arg sys "$GEMINI_SYSTEM_PROMPT" --arg q "$query" \
+    '{ system_instruction:{parts:[{text:$sys}]}, contents:[{role:"user",parts:[{text:$q}]}], generationConfig:{temperature:0.3,maxOutputTokens:1024} }')
   local response answer
   response=$(curl -s --connect-timeout 15 -X POST \
     "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${api_key}" \
-    -H "Content-Type: application/json" \
-    -d "$payload" 2>/dev/null)
-
+    -H "Content-Type: application/json" -d "$payload" 2>/dev/null)
   answer=$(echo "$response" | jq -r '.candidates[0].content.parts[0].text // empty' 2>/dev/null)
-
   if [ -n "$answer" ]; then
-    echo ""
-    echo -e "${PURPLE}${BOLD}  === Vampire AI ================================================================${NC}"
+    echo -e "\n${PURPLE}${BOLD}  === Vampire AI ================================================================${NC}"
     echo "$answer" | sed 's/^/  /'
     echo -e "${PURPLE}${BOLD}  ===============================================================================${NC}"
   else
@@ -1048,37 +3606,22 @@ call_gemini() {
 
 vampire_ai() {
   local prompt="$*"
-
-  echo -e "\n${PURPLE}${BOLD}  Vampire AI -- Powered by Google Gemini${NC}\n"
-
   local api_key="${GEMINI_API_KEY:-}"
   [ -z "$api_key" ] && [ -f "$VAMPIRE_DIR/gemini.key" ] && api_key=$(cat "$VAMPIRE_DIR/gemini.key")
-
   if [ -z "$api_key" ]; then
-    echo -e "  ${YELLOW}Gemini API Key not configured.${NC}"
-    echo -e "  Get a FREE key at: ${CYAN}https://aistudio.google.com/app/apikey${NC}\n"
-    read -rp "  Enter your Google Gemini API Key: " api_key
+    tty_read "  Enter your Google Gemini API Key: " api_key
     [ -z "$api_key" ] && { log_error "API Key required."; exit 1; }
     mkdir -p "$VAMPIRE_DIR"
     echo "$api_key" > "$VAMPIRE_DIR/gemini.key"
     chmod 600 "$VAMPIRE_DIR/gemini.key"
-    log_info "API Key saved at $VAMPIRE_DIR/gemini.key\n"
   fi
-
-  if [ -n "$prompt" ]; then
-    call_gemini "$api_key" "$prompt"
-    return
-  fi
-
-  echo -e "  ${DIM}Interactive mode: type your question and press Enter. Type 'exit' to quit.${NC}\n"
+  if [ -n "$prompt" ]; then call_gemini "$api_key" "$prompt"; return; fi
   while true; do
-    echo -ne "${CYAN}  You: ${NC}"
-    IFS= read -r user_input || break
-    [[ "${user_input:-}" =~ ^(exit|quit|bye)$ ]] && {
-      echo -e "\n  ${PURPLE}Vampire AI signing off. Happy hosting!${NC}\n"; break; }
+    local user_input=""
+    tty_read "  You: " user_input
+    [[ "${user_input:-}" =~ ^(exit|quit|bye)$ ]] && break
     [ -z "${user_input:-}" ] && continue
     call_gemini "$api_key" "$user_input"
-    echo ""
   done
 }
 
@@ -1087,13 +3630,14 @@ vampire_ai() {
 # ==============================================================================
 uninstall_vampire() {
   banner
-  echo -e "${RED}${BOLD}UNINSTALLING VAMPIRE IP ROUTER${NC}"
-  read -rp "  Are you sure? (yes/no): " confirm
+  echo -e "${RED}${BOLD}UNINSTALLING VAMPIRE IP ROUTER & DASHBOARD${NC}"
+  local confirm=""
+  tty_read "  Are you sure? (yes/no): " confirm
   [ "$confirm" = "yes" ] || { echo "  Cancelled."; exit 0; }
 
-  systemctl stop vampire-gateway vampire-node vampire-web vampire-watchdog 2>/dev/null || true
-  systemctl disable vampire-gateway vampire-node vampire-web vampire-watchdog 2>/dev/null || true
-  rm -f /etc/systemd/system/vampire-{gateway,node,web,watchdog}.service
+  systemctl stop vampire-dashboard vampire-gateway vampire-node vampire-agent vampire-web vampire-watchdog 2>/dev/null || true
+  systemctl disable vampire-dashboard vampire-gateway vampire-node vampire-agent vampire-web vampire-watchdog 2>/dev/null || true
+  rm -f /etc/systemd/system/vampire-{dashboard,gateway,node,agent,web,watchdog}.service
   systemctl daemon-reload
   rm -rf "$VAMPIRE_DIR" /var/www/vampire
   rm -f "$BIN_DIR/frps" "$BIN_DIR/frpc" "$BIN_DIR/vampire"
@@ -1101,7 +3645,7 @@ uninstall_vampire() {
 }
 
 # ==============================================================================
-# MAIN
+# MAIN DISPATCHER
 # ==============================================================================
 check_root "$@"
 CMD="${1:-help}"; shift || true
@@ -1109,14 +3653,11 @@ CMD="${1:-help}"; shift || true
 case "$CMD" in
   gateway|server)               setup_gateway "$@"; setup_watchdog ;;
   node|client)                  setup_node "$@"; setup_watchdog ;;
+  admin|panel|dashboard)        gateway_admin_cli "$@" ;;
   setup)
-    sub="${1:-}"
-    shift || true
-    if [ "$sub" = "ssh" ]; then
-      setup_ssh "$@"
-    else
-      echo -e "${RED}Unknown setup option: $sub. Did you mean: sudo vampire setup ssh${NC}"
-      exit 1
+    sub="${1:-}"; shift || true
+    if [ "$sub" = "ssh" ]; then setup_ssh "$@"; else
+      echo -e "${RED}Unknown setup option: $sub. Did you mean: sudo vampire setup ssh${NC}"; exit 1
     fi
     ;;
   ssh)                          setup_ssh "$@" ;;
@@ -1133,33 +3674,27 @@ case "$CMD" in
   version|-v)                   echo "Vampire IP Router v${VAMPIRE_VERSION}" ;;
   *)
     banner
-    echo -e "${BOLD}  USAGE${NC}"
+    echo -e "${BOLD}  USAGE${NC}\n"
+    echo -e "  ${BOLD}Gateway & Node Setup:${NC}"
+    echo -e "    ${CYAN}sudo vampire gateway${NC}                         Setup Gateway + Custom Dashboard (:7500) + Dedicated/Shared IPv4"
+    echo -e "    ${CYAN}sudo vampire node --server IP --token TOKEN${NC}  Connect Node Server (Success Page on :8080)"
+    echo -e "    ${CYAN}sudo vampire admin${NC}                           Hosting Admin Terminal (Check Shared IPv4 & Assign Node Ports)"
     echo ""
-    echo -e "  ${BOLD}Setup:${NC}"
-    echo -e "    ${CYAN}sudo vampire gateway${NC}                         Setup Gateway Server"
-    echo -e "    ${CYAN}sudo vampire node --server IP --token TOKEN${NC}  Setup Node Server"
-    echo ""
-    echo -e "  ${BOLD}Ports & SSH:${NC}"
+    echo -e "  ${BOLD}Port Forwarding & SSH:${NC}"
+    echo -e "    ${CYAN}sudo vampire add 0-65535 [tcp|udp|both]${NC}      Forward 0-Max ALL ports (excludes 7500 & 20000)"
+    echo -e "    ${CYAN}sudo vampire add <port|range> [tcp|udp|both]${NC} Forward custom TCP/UDP port or range"
+    echo -e "    ${CYAN}sudo vampire remove <port|all>${NC}               Remove a port forward rule"
     echo -e "    ${CYAN}sudo vampire setup ssh${NC}                       Setup SSH on port 24 (root + password auth)"
-    echo -e "    ${CYAN}sudo vampire add all${NC}                         Forward ALL 65,535 ports (TCP & UDP)"
-    echo -e "    ${CYAN}sudo vampire add <port> [tcp|udp|both]${NC}       Forward custom port"
-    echo -e "    ${CYAN}sudo vampire remove <port|all>${NC}               Stop forwarding a port"
     echo ""
-    echo -e "  ${BOLD}24/7 & Disconnect Protection:${NC}"
+    echo -e "  ${BOLD}24/7 & Monitoring:${NC}"
     echo -e "    ${CYAN}sudo vampire 247${NC}                             Auto-config 24/7 uptime & SSH disconnect shield"
-    echo -e "    ${CYAN}sudo vampire 247 app${NC}                         Make any game/server app run 24/7 as a service"
-    echo ""
-    echo -e "  ${BOLD}Monitoring & Web:${NC}"
-    echo -e "    ${CYAN}sudo vampire status${NC}                          Health of all services"
-    echo -e "    ${CYAN}sudo vampire page${NC}                            Start success page on Port 9090"
-    echo -e "    ${CYAN}sudo vampire logs [gateway|node]${NC}             View live logs"
-    echo -e "    ${CYAN}sudo vampire update${NC}                          Update vampire script"
-    echo ""
-    echo -e "  ${BOLD}Other:${NC}"
+    echo -e "    ${CYAN}sudo vampire 247 app${NC}                         Daemonize any game/web app as a 24/7 service"
+    echo -e "    ${CYAN}sudo vampire status${NC}                          Health, IPv4 mode, nodes & forwarded routes"
+    echo -e "    ${CYAN}sudo vampire page${NC}                            Start success verification page on Port 8080"
+    echo -e "    ${CYAN}sudo vampire logs [gateway|node|dashboard]${NC}   View live service logs"
     echo -e "    ${CYAN}sudo vampire uninstall${NC}                       Remove completely"
-    echo -e "    ${CYAN}sudo vampire version${NC}                         Show version"
     echo ""
-    echo -e "  ${DIM}1-cmd install: curl -sSL https://iproute.vampirenodes.in | sudo bash -s -- gateway${NC}"
-    echo -e "${CYAN}================================================================================${NC}\n"
+    print_reserved_warning
+    echo -e "\n${CYAN}================================================================================${NC}\n"
     ;;
 esac

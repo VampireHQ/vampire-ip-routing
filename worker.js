@@ -12,40 +12,44 @@ import landingHtml from "./index.html";
 
 const FALLBACK_KEY = "AQ.Ab8RN6IS0ITjOkeVLJC45xKAow6nANemr0HLEcMt1Ehf2MDTfg";
 
-const SYSTEM_PROMPT = `You are Vampire AI, the technical support assistant for VampireHosting (vampirenodes.in). VampireHosting provides 1-command 24/7 IP routing, all-ports forwarding, and persistent TCP/UDP tunnels. Key commands: "sudo vampire gateway" (Gateway server), "sudo vampire node --server IP --token TOKEN" (Node server), "sudo vampire setup ssh" (configure SSH on port 24 with root login and password auth), "sudo vampire add all" (forward all 65,535 TCP/UDP ports), "sudo vampire add <port>" (forward custom port), "sudo vampire 247" (24/7 uptime & disconnect shield), "sudo vampire status" (health). Success page runs on port 9090. Provide concise, copy-paste-ready Linux bash commands.`;
+const SYSTEM_PROMPT = `You are Vampire AI, the technical support assistant for VampireHosting (vampirenodes.in). VampireHosting v3.0 provides 1-command 24/7 IP routing, a Custom Multi-Feature Vampire Dashboard on Port 7500 (custom username & password chosen during gateway install), Dedicated IPv4 vs Shared IPv4 node port allocation (managed via "sudo vampire admin" on the gateway terminal or via http://<GATEWAY_IP>:7500), TCP & UDP port forwarding including 0-Max (0-65535) all-ports with live per-port traffic & speed monitoring, and a Success Verification Page on Port 8080 (ports 80 and 443 are left completely free so users have no HTTP/HTTPS hassle). Key commands: "sudo vampire gateway", "sudo vampire node --server IP --token TOKEN", "sudo vampire admin", "sudo vampire add 0-65535 both", "sudo vampire add <port> [tcp|udp|both]", "sudo vampire setup ssh" (Port 24), "sudo vampire 247", "sudo vampire status". Always warn users NOT to forward or use Port 7500 (reserved for our FRP / Vampire Dashboard) or Port 20000 (reserved to run the IPv4 tunnel). Provide concise, copy-paste-ready Linux bash commands.`;
 
 const TERMINAL_GUIDE = `
 ================================================================================
-  VAMPIRE HOSTING -- 1-COMMAND IP ROUTING & PORT FORWARDING GUIDE
+  VAMPIRE HOSTING v3.0 -- IP ROUTING & CUSTOM PORT DASHBOARD GUIDE
 ================================================================================
 
-1. STEP 1 (Gateway Server):
+[!] WARNING -- RESERVED SYSTEM PORTS (DO NOT USE FOR YOUR APPS):
+    * Port 7500  -- Reserved for our FRP / Custom Vampire Dashboard
+    * Port 20000 -- Reserved to run the IPv4 Routing Tunnel
+
+1. STEP 1 (Gateway Server -- Prompts for Dashboard Login & Dedicated/Shared IPv4):
    curl -sSL https://iproute.vampirenodes.in | sudo bash -s -- gateway
 
-2. STEP 2 (Node Server):
+2. STEP 2 (Node Server -- Leaves 80/443 Free, Starts Success Page on Port 8080):
    curl -sSL https://iproute.vampirenodes.in | sudo bash -s -- node --server <GATEWAY_IP> --token <TOKEN>
 
-3. SSH SETUP ON PORT 24 (PermitRootLogin & Password Auth):
+3. CUSTOM VAMPIRE PORT DASHBOARD (Port 7500):
+   http://<GATEWAY_IP>:7500
+   -> Manage TCP/UDP ports, 0-Max (0-65535) all-ports, Shared IPv4 & Watch Live Per-Port Traffic!
+
+4. GATEWAY HOSTING ADMIN TERMINAL (Dedicated / Shared IPv4 Port Allocation):
+   sudo vampire admin
+
+5. FORWARD 0-MAX ALL PORTS OR CUSTOM PORTS (TCP & UDP):
+   sudo vampire add 0-65535 both
+   sudo vampire add <port|range> [tcp|udp|both]
+
+6. SSH SETUP ON PORT 24 (PermitRootLogin & Password Auth):
    sudo vampire setup ssh
    -> Connect via: ssh root@<GATEWAY_IP> -p 24
 
-4. FORWARD ALL PORTS (1-65535 TCP & UDP):
-   sudo vampire add all
-
-5. FORWARD CUSTOM PORT:
-   sudo vampire add <port> [tcp|udp|both]
-   Examples: sudo vampire add 25565 | sudo vampire add 30120 tcp
-
-6. 24/7 UPTIME & DISCONNECT SHIELD:
+7. 24/7 UPTIME & DISCONNECT SHIELD:
    sudo vampire 247
    sudo vampire 247 run "java -Xmx4G -jar server.jar nogui"
 
-7. SUCCESS VERIFICATION PAGE (Port 9090):
-   http://<GATEWAY_IP>:9090
-
-8. HEALTH CHECK & LOGS:
-   sudo vampire status
-   sudo vampire logs
+8. SUCCESS VERIFICATION PAGE (Port 8080):
+   http://<GATEWAY_IP>:8080
 
 Web Guide: https://iproute.vampirenodes.in/guide
 ================================================================================
