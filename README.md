@@ -128,6 +128,10 @@ A forwarding rule routes traffic to a running service. It does not start that se
 
 To split a shared gateway between two nodes, first edit the primary assignment to **0–32767**. Then assign **32768–65535** to the second node. Pasted typographic dashes work. The first range is saved as **1-32767** because port zero cannot be bound. The allocation bar displays both ranges and the count of unassigned usable ports.
 
+## IPv6-only SSH on an existing node
+
+If the active TCP 22 rule targets 127.0.0.1:22 and SSH only answers on [::1]:22, install the updated node agent and restart vampire-agent. Run **sudo python3 /etc/vampire/vampire_node_agent.py --ssh22 ipv6** on that node. The agent compares the local IPv6 host key against the system public keys, enables a persistent node override and checks the public gateway SSH key. The dashboard still displays its configured target. The override only applies to an existing TCP 22 to 127.0.0.1:22 mapping and does not change SSH configuration or passwords. To revert, run **sudo python3 /etc/vampire/vampire_node_agent.py --ssh22 default**.
+
 ## Custom ranges and SSH
 
 For a new installation, use this copy of `vampire.sh` on the gateway and the node. The hosted installer will only contain these changes once published.

@@ -215,7 +215,7 @@ def scan_listening_ports():
     return [{"port": p, "proto": pr} for p, pr in sorted(found)]
 
 
-def build_frpc_toml(gateway_ip, sync_data, node_token, local_pass):
+def build_frpc_toml(gateway_ip, sync_data, node_token, local_pass, ssh22_ipv6=False):
     srv_port = int(sync_data.get("frp_server_port") or 20000)
     master_token = sync_data.get("frp_master_token") or ""
     node_id = sync_data.get("node_id") or "primary"
@@ -249,6 +249,10 @@ def build_frpc_toml(gateway_ip, sync_data, node_token, local_pass):
         lport = int(px.get("localPort") or rport)
         lip = px.get("localIP") or "127.0.0.1"
         ptype = px.get("type") or "tcp"
+        # Opt-in fix for existing gateways that always send IPv4 localhost.
+        # Never create a proxy or redirect other services or custom mappings.
+        if ssh22_ipv6 and ptype == "tcp" and rport == lport == 22 and lip == "127.0.0.1":
+            lip = "::1"
         pname = px.get("name") or f"port-{rport}-{ptype}"
         lines.extend([
             "[[proxies]]",
@@ -292,7 +296,8 @@ def sync_once(apply_reload=True, start_listeners=False):
     if start_listeners:
         sync_test_pages(data.get("test_pages") or [], gw_ip, data.get("node_name") or "Node")
 
-    new_toml = build_frpc_toml(gw_ip, data, token, local_pass)
+    use_ipv6 = (Path(VAMPIRE_DIR) / "ssh22-ipv6").is_file()
+    new_toml = build_frpc_toml(gw_ip, data, token, local_pass, ssh22_ipv6=use_ipv6)
     new_hash = hashlib.sha256(new_toml.encode("utf-8")).hexdigest()
 
     old_hash = ""
@@ -389,6 +394,18 @@ def ssh_host_keys(host, port, diagnostics=None):
     return keys
 
 
+def host_public_keys():
+    keys = set()
+    for path in Path("/etc/ssh").glob("ssh_host_*_key.pub"):
+        try:
+            parts = path.read_bytes().split()[:2]
+            if len(parts) == 2:
+                keys.add(tuple(x.decode("ascii") for x in parts))
+        except (OSError, UnicodeError):
+            continue
+    return keys
+
+
 def local_ssh_endpoint(port):
     failures = []
     fallback = None
@@ -412,14 +429,7 @@ def local_ssh_endpoint(port):
             details.append(str(err))
         failures.append(f"[{host}]:{port} - " + ", ".join(details))
     if fallback:
-        keys = set()
-        for path in Path("/etc/ssh").glob("ssh_host_*_key.pub"):
-            try:
-                parts = path.read_bytes().split()[:2]
-                if len(parts) == 2:
-                    keys.add(tuple(x.decode("ascii") for x in parts))
-            except (OSError, UnicodeError):
-                continue
+        keys = host_public_keys()
         if keys:
             print("SSH answered locally. Checking the tunnel against /etc/ssh host public keys.")
             return fallback, keys
@@ -509,7 +519,42 @@ def setup_ssh(args):
         offer_root_password()
 
 
+def configure_ssh22(mode):
+    """Use IPv6 only for an existing TCP 22 -> loopback:22 rule on this node."""
+    flag = Path(VAMPIRE_DIR) / "ssh22-ipv6"
+    if mode == "default":
+        if flag.exists():
+            flag.unlink()
+        print("TCP 22 will use the dashboard target at the next sync.")
+        return
+    if mode != "ipv6":
+        raise ValueError("Use --ssh22 ipv6 or --ssh22 default.")
+    env = load_env(NODE_ENV_FILE)
+    gateway = env.get("GATEWAY_IP")
+    if not gateway or not env.get("TOKEN"):
+        raise ValueError("Run this on the installed Vampire node.")
+    keys = ssh_host_keys("::1", 22) & host_public_keys()
+    if not keys:
+        raise ValueError("Cannot verify [::1]:22 against /etc/ssh host public keys. No changes made.")
+    flag.touch(mode=0o600)
+    print("IPv6 target enabled for existing TCP 22 -> 22. Waiting for the agent and gateway...", flush=True)
+    deadline = time.monotonic() + 30
+    while True:
+        if keys.intersection(ssh_host_keys(gateway, 22)):
+            print(f"Verified this node's SSH host key through {gateway}:22.")
+            return
+        if time.monotonic() >= deadline:
+            raise ValueError("Override saved, but gateway port 22 is unverified. Check the active port-22-tcp target and agent log.")
+        time.sleep(2)
+
+
 def main():
+    if sys.argv[1:2] == ["--ssh22"]:
+        try:
+            return configure_ssh22(sys.argv[2] if len(sys.argv) == 3 else "")
+        except (OSError, ValueError) as err:
+            sys.exit(str(err))
+
     if sys.argv[1:2] == ["--ssh"]:
         try:
             return setup_ssh(sys.argv[2:])

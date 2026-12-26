@@ -178,6 +178,36 @@ class RoutingTests(unittest.TestCase):
                 agent.offer_root_password()
             command.assert_called_once_with(['passwd','root'])
 
+    def test_existing_ssh22_target(self):
+        proxies = [
+            dict(remotePort=22,localPort=22,type="tcp",localIP="127.0.0.1"),
+            dict(remotePort=22,localPort=22,type="udp",localIP="127.0.0.1"),
+            dict(remotePort=8907,localPort=22,type="tcp",localIP="127.0.0.1"),
+            dict(remotePort=24,localPort=24,type="tcp",localIP="127.0.0.1"),
+        ]
+        def config(enabled):
+            return agent.build_frpc_toml("localhost",{"proxies":proxies},"test","test",enabled)
+        self.assertNotIn('localIP = "::1"',config(False))
+        fixed = config(True)
+        self.assertEqual(fixed.count('localIP = "::1"'),1)
+        self.assertIn('name = "port-22-tcp"\ntype = "tcp"\nlocalIP = "::1"',fixed)
+        proxies[0]["localIP"] = "192.0.2.9"
+        self.assertEqual(config(True),config(False))
+
+    def test_ssh22_verification(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(agent,'VAMPIRE_DIR',folder), \
+                patch.object(agent,'load_env',return_value=dict(GATEWAY_IP='127.0.0.1',TOKEN='test')), \
+                patch.object(agent,'host_public_keys',return_value={'node'}), \
+                patch.object(agent,'ssh_host_keys',side_effect=[{'wrong'},{'node'},{'node'}]):
+            marker = Path(folder)/'ssh22-ipv6'
+            with self.assertRaises(ValueError):
+                agent.configure_ssh22('ipv6')
+            self.assertFalse(marker.exists())
+            agent.configure_ssh22('ipv6')
+            self.assertTrue(marker.exists())
+            agent.configure_ssh22('default')
+            self.assertFalse(marker.exists())
+
     def test_installer(self):
         installer = Path('vampire.sh').read_text(encoding='utf8')
         for key,mod in [('DASH',d),('AGENT',agent)]:
