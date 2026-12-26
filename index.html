@@ -342,7 +342,7 @@
       </div>
 
       <!-- Step 2 -->
-      <div class="step-label">Step 2 &mdash; Node Setup (Starts Success Page on :8080 &mdash; Leaves 80 &amp; 443 Free!)</div>
+      <div class="step-label">Step 2 &mdash; Node setup (test pages off by default)</div>
       <p class="step-desc">Run on your Node server using the Gateway IP &amp; Token printed by Step 1 (or <code>sudo vampire admin</code>):</p>
       <div class="cmd-box">
         <span class="cmd-text" id="cmd-node">curl -sSL https://iproute.vampirenodes.in | sudo bash -s -- node --server GATEWAY_IP --token SECRET_TOKEN</span>
@@ -404,14 +404,14 @@
       </div>
     </div>
 
-    <!-- Success Page on Port 8080 -->
+    <!-- On-demand test pages -->
     <div class="success-card">
       <div class="success-info">
-        <div class="success-badge">Verification &amp; Health (80/443 Left Free!)</div>
-        <div class="success-title">Success Page Active on Port 8080</div>
-        <div class="success-desc">When your Node connects, the success page runs on Port 8080 without claiming HTTP (80) or HTTPS (443).</div>
+        <div class="success-badge">On-demand verification</div>
+        <div class="success-title">Test a port when you need it</div>
+        <div class="success-desc">Choose a free assigned port. Start the test on your node with <code>sudo vampire test 8907</code> and stop all its tests with <code>sudo vampire test disable</code>.</div>
       </div>
-      <div class="success-port-pill">http://GATEWAY_IP:8080</div>
+      <div class="success-port-pill">http://GATEWAY_IP:8907</div>
     </div>
 
     <!-- Commands Cheat Sheet -->
@@ -455,10 +455,17 @@
         </div>
         <div class="cmd-item">
           <div class="cmd-item-header">
-            <span class="cmd-code">sudo vampire page</span>
-            <button class="copy-btn" onclick="copyText('sudo vampire page', this)">Copy</button>
+            <span class="cmd-code">sudo vampire test 8907</span>
+            <button class="copy-btn" onclick="copyText('sudo vampire test 8907', this)">Copy</button>
           </div>
-          <span class="cmd-item-desc">Start or restart the success confirmation page on Port 8080</span>
+          <span class="cmd-item-desc">Start a test page on assigned port 8907</span>
+        </div>
+        <div class="cmd-item">
+          <div class="cmd-item-header">
+            <span class="cmd-code">sudo vampire test disable</span>
+            <button class="copy-btn" onclick="copyText('sudo vampire test disable', this)">Copy</button>
+          </div>
+          <span class="cmd-item-desc">Stop all test pages on this node</span>
         </div>
         <div class="cmd-item">
           <div class="cmd-item-header">

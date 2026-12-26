@@ -19,7 +19,6 @@ FRP_VERSION="0.58.1"
 DEFAULT_BIND_PORT="20000"
 DASHBOARD_PORT="7500"
 FRP_INTERNAL_PORT="17500"
-SUCCESS_PORT="8080"
 VAMPIRE_VERSION="3.1.0"
 INSTALL_URL="https://iproute.vampirenodes.in"
 
@@ -390,7 +389,6 @@ def default_state():
             "mode": "dedicated",  # "dedicated" | "shared"
             "bind_port": 20000,
             "dashboard_port": 7500,
-            "success_port": 8080,
             "frp_internal_port": 17500,
             "frp_internal_pass": secrets.token_hex(12),
             "frp_master_token": secrets.token_hex(16),
@@ -415,20 +413,7 @@ def default_state():
                 "created_at": time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime()),
             }
         },
-        "rules": [
-            {
-                "id": "rule-success-8080",
-                "node_id": "primary",
-                "name": "Success Verification Page",
-                "proto": "tcp",
-                "mode": "single",
-                "ports": "8080",
-                "local_ip": "127.0.0.1",
-                "local_port": 8080,
-                "enabled": True,
-                "created_at": time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime()),
-            }
-        ],
+        "rules": [],
     }
 
 
@@ -441,7 +426,11 @@ def load_state():
             return st
         try:
             with open(STATE_FILE, "r", encoding="utf-8") as f:
-                return json.load(f)
+                st = json.load(f)
+            # Only retire the installer-created page. Keep user rules on 8080.
+            st["rules"] = [r for r in st["rules"] if r.get("id") != "rule-success-8080"]
+            st["gateway"].pop("success_port", None)
+            return st
         except (OSError, ValueError) as err:
             raise RuntimeError(f"Unable to read {STATE_FILE}. Existing state preserved.") from err
 
@@ -871,7 +860,6 @@ tr:hover td { background:#142130 }
 </nav>
         <div class="side-bottom">
           <p>Protected ports<br>2244, 7500, 17400, 17500 and 20000</p>
-          <a id="success-page-link" href="#" target="_blank" rel="noopener">Verification page ↗</a>
           <button class="btn btn-outline btn-sm" onclick="doLogout()">Sign out</button>
         </div>
       </aside>
@@ -1097,10 +1085,10 @@ tr:hover td { background:#142130 }
             <div>
               <div class="card-title">Test pages</div>
               <div style="font-size:0.84rem; color:var(--muted); margin-top:3px;">
-                No app running on a port yet? Spin up an instant <strong>Vampire Port Verification Webpage</strong> + <strong>UDP Echo Responder</strong> on your Node so you can open <code class="mono">http://GATEWAY_IP:PORT</code> in your browser to prove forwarding works!
+                Test pages are off by default. Start HTTP and UDP echo on a free assigned port here or run <code>sudo vampire test 8080</code> on the node. Stop all tests on that node with <code>sudo vampire test disable</code>.
               </div>
             </div>
-            <button class="btn btn-crimson btn-sm" onclick="removeTestPage('all')">Stop All Test Pages</button>
+            <button class="btn btn-crimson btn-sm" onclick="removeTestPage('all')">Stop tests on selected node</button>
           </div>
 
           <form onsubmit="addTestPages(event)">
@@ -1490,8 +1478,6 @@ tr:hover td { background:#142130 }
       eBadge.className = 'badge ' + (tr.frps_online ? 'badge-green' : 'badge-red');
       eBadge.innerHTML = '<span class="dot"></span>' + (tr.frps_online ? 'Tunnel online' : 'Tunnel offline');
 
-      const spLink = document.getElementById('success-page-link');
-      spLink.href = 'http://' + gw.public_ip + ':' + (gw.success_port || 8080);
 
       document.getElementById('stat-in-speed').textContent = fmtSpeed(tr.in_bps);
       document.getElementById('stat-out-speed').textContent = fmtSpeed(tr.out_bps);
@@ -1814,7 +1800,7 @@ tr:hover td { background:#142130 }
         });
       });
       if (!rows.length) {
-        tbody.innerHTML = '<tr><td colspan="5" style="text-align:center;color:var(--muted);">No temporary Test Pages active (Success Page on :8080 runs separately). Add any port above to test in your browser!</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="5" style="text-align:center;color:var(--muted);">Test pages are off. Choose a free assigned port to start one.</td></tr>';
         return;
       }
       tbody.innerHTML = rows.map(r => {
@@ -1914,7 +1900,7 @@ tr:hover td { background:#142130 }
           method: 'POST',
           body: JSON.stringify({ node_id: nid, port: portOrAll })
         });
-        showMsg('Stopped Test Page(s) and freed local port(s).', false);
+        showMsg('Stop requested. The node will release its test listeners on the next sync.', false);
         await refreshDashboard();
       } catch (err) { showMsg(err.message, true); }
     }
@@ -2137,10 +2123,15 @@ def op_add_test_pages(state, node_id, ports_spec):
 
     validate_assignment(node, ranges)
     cur = set(int(x) for x in (node.get("test_pages") or []) if str(x).isdigit())
+    occupied = {int(p["port"]) for p in node.get("listening_ports", [])}
+    mapped = {p["remotePort"] for p in build_desired_proxies_for_node(state, node)
+              if p["localPort"] != p["remotePort"] or p["localIP"] != "127.0.0.1"}
     added = []
     for s, e in ranges:
         for p in range(s, e + 1):
             if p not in INTERNAL_SKIP_PORTS:
+                if p in mapped or (p in occupied and p not in cur):
+                    raise ValueError(f"Port {p} is already in use. Choose a free assigned port.")
                 cur.add(p)
                 added.append(p)
     if len(cur) > 50:
@@ -2416,7 +2407,6 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     "mode": gw.get("mode", "dedicated"),
                     "bind_port": gw.get("bind_port", 20000),
                     "dashboard_port": gw.get("dashboard_port", 7500),
-                    "success_port": gw.get("success_port", 8080),
                     "admin_user": gw.get("admin_user", "admin") if role == "admin" else None,
                     "install_url": gw.get("install_url", "https://iproute.vampirenodes.in"),
                     "reserved_ports": RESERVED_PORTS,
@@ -2520,7 +2510,6 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     "assigned_ports": node.get("assigned_ports", ""),
                     "frp_server_port": gw.get("bind_port", 20000),
                     "frp_master_token": gw.get("frp_master_token"),
-                    "success_port": gw.get("success_port", 8080),
                     "test_pages": node.get("test_pages", []),
                     "proxies": desired,
                 })
@@ -2643,7 +2632,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     return self._send_json({
                         "ok": True,
                         "added": added,
-                        "message": f"Launched Test Page on port(s) {', '.join(map(str, added))}! Open {sample_url} in ~2 seconds.",
+                        "message": f"Requested test pages on port(s) {', '.join(map(str, added))}! Open {sample_url} in ~2 seconds.",
                     })
 
                 if path == "/api/test-pages/remove":
@@ -2760,7 +2749,6 @@ def run_cli(args):
         set_mode(state, mode)
         gw["bind_port"] = 20000
         gw["dashboard_port"] = 7500
-        gw["success_port"] = 8080
         gw["admin_user"] = admin_user
         gw["admin_salt"] = salt
         gw["admin_pass_hash"] = phash
@@ -2957,6 +2945,7 @@ Synchronizes a Vampire Node with the Gateway Vampire Dashboard (:7500):
 """
 
 from pathlib import Path
+import html
 import hashlib
 import json
 import os
@@ -2983,7 +2972,7 @@ TEST_LOCK = threading.Lock()
 
 def render_test_page_html(port, gateway_ip, node_name):
     ts = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime())
-    host = socket.gethostname()
+    gateway_ip = html.escape(str(gateway_ip))
     return f"""<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1.0">
 <title>Port {port} Verified — Vampire IP Routing</title>
 <style>body{{background:#07070c;color:#f1f5f9;font-family:system-ui,-apple-system,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:16px}}
@@ -2998,9 +2987,9 @@ h1{{background:linear-gradient(135deg,#fff 20%,#38bdf8 65%,#c084fc 100%);-webkit
 <h1>🦇 Port {port} Works!</h1>
 <p style="color:#94a3b8;font-size:.94rem;">Traffic to <strong>{gateway_ip}:{port}</strong> successfully routed through the Vampire Tunnel directly into your Node server.</p>
 <div class="box">
-&bull; Verified Public Port: <strong style="color:#4ade80;">{port} (TCP HTTP + UDP Echo)</strong><br>
+&bull; HTTP test port: <strong style="color:#4ade80;">{port} (TCP)</strong><br>
 &bull; Gateway Endpoint: <code>{gateway_ip}:{port}</code><br>
-&bull; Node Name / Host: <code>{node_name} ({host})</code><br>
+&bull; Node: <code>{html.escape(str(node_name))}</code><br>
 &bull; Verified At: <code>{ts}</code>
 </div>
 <a class="btn" href="http://{gateway_ip}:7500" target="_blank">Manage or Stop Test Page in Dashboard (:7500)</a>
@@ -3024,6 +3013,7 @@ def _tcp_test_loop(sock, stop_evt, port, gateway_ip, node_name):
             body = render_test_page_html(port, gateway_ip, node_name).encode("utf-8")
             hdr = (
                 "HTTP/1.1 200 OK\r\n"
+                "Cache-Control: no-store\r\n"
                 "Content-Type: text/html; charset=utf-8\r\n"
                 f"Content-Length: {len(body)}\r\n"
                 "Connection: close\r\n\r\n"
@@ -3071,46 +3061,26 @@ def sync_test_pages(desired_ports, gateway_ip, node_name):
             if p in ACTIVE_TEST_PAGES:
                 continue
             stop_evt = threading.Event()
-            tsock = None
-            usock = None
+            # Acquire both sockets before serving. Never leave a partial test.
+            tsock = usock = None
             try:
                 tsock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
                 tsock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
                 tsock.bind(("127.0.0.1", p))
                 tsock.listen(16)
                 tsock.settimeout(1.0)
-                threading.Thread(
-                    target=_tcp_test_loop,
-                    args=(tsock, stop_evt, p, gateway_ip, node_name),
-                    daemon=True,
-                ).start()
-            except OSError:
-                if tsock:
-                    try:
-                        tsock.close()
-                    except Exception:
-                        pass
-                tsock = None
-
-            try:
                 usock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
                 usock.bind(("127.0.0.1", p))
                 usock.settimeout(1.0)
-                threading.Thread(
-                    target=_udp_test_loop,
-                    args=(usock, stop_evt, p),
-                    daemon=True,
-                ).start()
             except OSError:
-                if usock:
-                    try:
-                        usock.close()
-                    except Exception:
-                        pass
-                usock = None
+                for sock in (tsock, usock):
+                    if sock is not None:
+                        sock.close()
+                continue
+            ACTIVE_TEST_PAGES[p] = {"stop": stop_evt, "tcp": tsock, "udp": usock}
+            threading.Thread(target=_tcp_test_loop, args=(tsock, stop_evt, p, gateway_ip, node_name), daemon=True).start()
+            threading.Thread(target=_udp_test_loop, args=(usock, stop_evt, p), daemon=True).start()
 
-            if tsock or usock:
-                ACTIVE_TEST_PAGES[p] = {"stop": stop_evt, "tcp": tsock, "udp": usock}
 
 
 def load_env(path):
@@ -3495,7 +3465,69 @@ def configure_ssh22(mode):
         time.sleep(2)
 
 
+def manage_test_pages(args):
+    if len(args) != 1:
+        raise ValueError("Usage: sudo vampire test <port> | sudo vampire test disable")
+    arg = args[0].lower()
+    stop = arg == "disable"
+    if not stop:
+        if not re.fullmatch(r"[0-9]{1,5}", arg) or not 1 <= int(arg) <= 65535 or int(arg) in SKIP_PORTS:
+            raise ValueError("Choose one unreserved port between 1 and 65535.")
+        port = int(arg)
+    env = load_env(NODE_ENV_FILE)
+    gateway = env.get("GATEWAY_IP")
+    if not gateway or not env.get("TOKEN"):
+        raise ValueError("Run this command on an installed Vampire node.")
+    base = "http://{}:{}".format(gateway, env.get("DASHBOARD_PORT", "7500"))
+
+    def request(path, data=None):
+        req = urllib.request.Request(base + path,
+            headers={"X-Vampire-Token": env["TOKEN"], "Content-Type": "application/json"},
+            data=json.dumps(data).encode() if data is not None else None)
+        try:
+            with urllib.request.urlopen(req, timeout=8) as response:
+                return json.load(response)
+        except urllib.error.HTTPError as err:
+            raise ValueError(json.loads(err.read()).get("error", str(err))) from err
+
+    if stop:
+        result = request("/api/test-pages/remove", {"port":"all"})
+        if not result.get("ok"):
+            raise ValueError("Gateway did not confirm the stop request.")
+        print("All test pages disabled for this node. Listeners stop on the next agent sync.")
+        # Older gateways have a separate built-in rule. Remove only that exact ID.
+        for rule in request("/api/overview").get("rules", []):
+            if (rule.get("id") == "rule-success-8080" and rule.get("node_id") == "primary"
+                    and rule.get("ports") == "8080"):
+                request("/api/rules/delete", {"id": "rule-success-8080"})
+                print("Removed the legacy Vampire 8080 test rule.")
+                break
+        return
+
+    node = next(iter(request("/api/overview")["nodes"].values()))
+    if port not in node.get("test_pages", []):
+        try:
+            with socket.socket() as tcp, socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
+                tcp.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                tcp.bind(("127.0.0.1", port))
+                tcp.listen(1)
+                udp.bind(("127.0.0.1", port))
+        except OSError as err:
+            raise ValueError(f"Local port {port} is unavailable. Choose a free TCP and UDP port.") from err
+    result = request("/api/test-pages/add", {"ports":str(port)})
+    if not result.get("ok") or port not in result.get("added", []):
+        raise ValueError("Gateway did not confirm the requested port.")
+    print(f"Requested http://{gateway}:{port}/ - allow a few seconds for agent sync.")
+    print("Stop all test pages on this node: sudo vampire test disable")
+
+
 def main():
+    if sys.argv[1:2] == ["--test"]:
+        try:
+            return manage_test_pages(sys.argv[2:])
+        except (ValueError, OSError) as err:
+            sys.exit(str(err))
+
     if sys.argv[1:2] == ["--ssh22"]:
         try:
             return configure_ssh22(sys.argv[2] if len(sys.argv) == 3 else "")
@@ -3583,7 +3615,7 @@ rotate_log() {
 
 while true; do
   rotate_log
-  for svc in vampire-dashboard vampire-gateway vampire-node vampire-agent wg-quick@wg0 vampire-web vampire-app; do
+  for svc in vampire-dashboard vampire-gateway vampire-node vampire-agent wg-quick@wg0 vampire-app; do
     if systemctl is-enabled --quiet "$svc" 2>/dev/null; then
       if ! systemctl is-active --quiet "$svc"; then
         log "ALERT: $svc is DOWN. Restarting..."
@@ -3757,7 +3789,7 @@ setup_247() {
   setup_watchdog
 
   local any_found=false
-  for svc in vampire-dashboard vampire-gateway vampire-node vampire-agent wg-quick@wg0 vampire-web vampire-app; do
+  for svc in vampire-dashboard vampire-gateway vampire-node vampire-agent wg-quick@wg0 vampire-app; do
     if [ -f "/etc/systemd/system/${svc}.service" ] || [ -f "/lib/systemd/system/${svc}.service" ] || systemctl is-enabled --quiet "$svc" 2>/dev/null; then
       systemctl daemon-reload >/dev/null 2>&1 || true
       systemctl enable --now "$svc" >/dev/null 2>&1 || true
@@ -3929,16 +3961,14 @@ SVCEOF
   sleep 1
   systemctl restart vampire-gateway
 
-  # Firewall rules for Tunnel (20000), Vampire Dashboard (7500), and Success Page (8080)
+  # Firewall rules for Tunnel (20000) and Vampire Dashboard (7500)
   if command -v ufw >/dev/null 2>&1; then
     ufw allow $DEFAULT_BIND_PORT/tcp >/dev/null 2>&1 || true
     ufw allow $DASHBOARD_PORT/tcp >/dev/null 2>&1 || true
-    ufw allow $SUCCESS_PORT/tcp >/dev/null 2>&1 || true
   fi
   if command -v iptables >/dev/null 2>&1; then
     iptables -C INPUT -p tcp --dport $DEFAULT_BIND_PORT -j ACCEPT 2>/dev/null || iptables -I INPUT -p tcp --dport $DEFAULT_BIND_PORT -j ACCEPT >/dev/null 2>&1 || true
     iptables -C INPUT -p tcp --dport $DASHBOARD_PORT -j ACCEPT 2>/dev/null || iptables -I INPUT -p tcp --dport $DASHBOARD_PORT -j ACCEPT >/dev/null 2>&1 || true
-    iptables -C INPUT -p tcp --dport $SUCCESS_PORT -j ACCEPT 2>/dev/null || iptables -I INPUT -p tcp --dport $SUCCESS_PORT -j ACCEPT >/dev/null 2>&1 || true
   fi
 
   cat > "$VAMPIRE_DIR/gateway.env" << ENVEOF
@@ -3947,7 +3977,6 @@ IPV4_MODE=$ipv4_mode
 ADMIN_USER=$dash_user
 BIND_PORT=$DEFAULT_BIND_PORT
 DASHBOARD_PORT=$DASHBOARD_PORT
-SUCCESS_PORT=$SUCCESS_PORT
 SETUP_DATE="$(date -u +"%Y-%m-%d %H:%M UTC")"
 ENVEOF
   chmod 600 "$VAMPIRE_DIR/gateway.env"
@@ -3960,7 +3989,6 @@ ENVEOF
   echo -e "    * Username:        ${YELLOW}${BOLD}$dash_user${NC}"
   echo -e "    * Password:        ${YELLOW}${BOLD}$dash_pass${NC}"
   echo -e "  Admin Terminal TUI:  ${CYAN}${BOLD}sudo vampire admin${NC}  (Manage Shared IPv4 nodes & port assignments)"
-  echo -e "  Success Page Port:   ${CYAN}http://$PUBLIC_IP:$SUCCESS_PORT${NC}  (Live once Node connects; 80/443 left free!)"
   echo ""
   echo -e "${BOLD}${YELLOW}  RUN THIS 1-COMMAND ON YOUR NODE SERVER (Assigned Ports: $primary_ports):${NC}"
   echo -e "  ${GREEN}${BOLD}curl -sSL $INSTALL_URL | sudo bash -s -- node --server $PUBLIC_IP --token $primary_token${NC}"
@@ -4089,7 +4117,7 @@ gateway_admin_cli() {
 }
 
 # ==============================================================================
-# NODE SETUP (CONNECTS TO GATEWAY, STARTS SUCCESS PAGE ON 8080, NO 80/443 GRAB)
+# NODE SETUP (CONNECTS TO GATEWAY)
 # ==============================================================================
 setup_node() {
   local server_ip="" token=""
@@ -4127,14 +4155,12 @@ GATEWAY_IP=$server_ip
 TOKEN=$token
 BIND_PORT=$DEFAULT_BIND_PORT
 DASHBOARD_PORT=$DASHBOARD_PORT
-SUCCESS_PORT=$SUCCESS_PORT
 LOCAL_ADMIN_PASS=$local_pass
 SETUP_DATE="$(date -u +"%Y-%m-%d %H:%M UTC")"
 ENVEOF
   chmod 600 "$VAMPIRE_DIR/node.env"
 
-  # Start Success Verification Page on Port 8080 (leaves HTTP 80 & HTTPS 443 untouched!)
-  start_test_page_silent
+  retire_success_page
 
   log_step "Handshaking with Vampire Gateway ($server_ip:$DASHBOARD_PORT)..."
   local sync_out
@@ -4204,7 +4230,7 @@ SVCEOF
     echo -e "  Gateway IPv4:        ${GREEN}${BOLD}$server_ip${NC}  (${PURPLE}${BOLD}${gw_mode^^} IPv4${NC})"
     echo -e "  Assigned Ports:      ${YELLOW}${BOLD}$assigned_ports${NC}"
     echo -e "  Port Dashboard:      ${CYAN}${BOLD}http://$server_ip:$DASHBOARD_PORT${NC}  (Manage TCP/UDP, 0-Max & Watch Traffic)"
-    echo -e "  Success Page (:8080):${CYAN}${BOLD}http://$server_ip:$SUCCESS_PORT${NC}  (Ports 80/443 left free for your apps!)"
+    echo -e "  Test pages:          Off by default. Start with sudo vampire test <port>"
     echo -e "  SSH forwarding:      ${CYAN}sudo vampire setup ssh${NC}"
     echo ""
     print_reserved_warning
@@ -4301,76 +4327,27 @@ remove_port() {
 }
 
 # ==============================================================================
-# SUCCESS VERIFICATION PAGE (PORT 8080 — LEAVES 80/443 FREE!)
-# ==============================================================================
-start_test_page_silent() {
-  mkdir -p /var/www/vampire
-  local gw_ip="GATEWAY_IP"
-  [ -f "$VAMPIRE_DIR/node.env" ] && gw_ip=$(grep '^GATEWAY_IP=' "$VAMPIRE_DIR/node.env" | head -1 | cut -d'=' -f2 | tr -d '"')
-  [ "$gw_ip" = "GATEWAY_IP" ] && [ -f "$VAMPIRE_DIR/gateway.env" ] && gw_ip=$(grep '^PUBLIC_IP=' "$VAMPIRE_DIR/gateway.env" | head -1 | cut -d'=' -f2 | tr -d '"')
-
-  cat > /var/www/vampire/index.html << FBHTML
-<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1.0">
-<title>Vampire IP Routing Active — Port 8080</title>
-<style>body{background:#07070c;color:#f1f5f9;font-family:system-ui,-apple-system,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:16px}
-.c{background:rgba(15,15,26,.94);border:1px solid rgba(168,85,247,.35);border-radius:24px;padding:38px;text-align:center;max-width:560px;box-shadow:0 24px 60px rgba(0,0,0,0.85)}
-h1{background:linear-gradient(135deg,#fff 25%,#c084fc 65%,#f43f5e 100%);-webkit-background-clip:text;-webkit-text-fill-color:transparent;font-size:2.1rem;margin:12px 0}
-.b{display:inline-flex;align-items:center;gap:8px;background:rgba(34,197,94,.15);border:1px solid rgba(34,197,94,.4);color:#4ade80;padding:6px 16px;border-radius:999px;font-size:.82rem;font-weight:700}
-.d{width:8px;height:8px;background:#22c55e;border-radius:50%;box-shadow:0 0 10px #22c55e}
-p{color:#94a3b8;margin-top:10px;font-size:.94rem;line-height:1.6}
-code{background:rgba(168,85,247,0.18);color:#c084fc;padding:3px 8px;border-radius:6px;font-family:monospace}
-.box{background:#040409;border:1px solid rgba(168,85,247,0.24);border-radius:12px;padding:14px;margin-top:18px;text-align:left;font-family:monospace;font-size:.83rem;color:#cbd5e1;line-height:1.85}
-.warn{background:rgba(245,158,11,.12);border:1px solid rgba(245,158,11,.45);border-radius:12px;padding:12px;margin-top:14px;text-align:left;font-size:.82rem;color:#fde68a}
-.btn{display:inline-block;margin-top:18px;background:#7e22ce;color:#fff;text-decoration:none;padding:10px 22px;border-radius:10px;font-weight:700;font-size:.9rem}
-</style></head>
-<body><div class="c"><div class="b"><div class="d"></div>Success &mdash; Vampire Routing Active (Port 8080)</div>
-<h1>🦇 Vampire IP Routing</h1>
-<p>Your server is live! Ports <code>80</code> &amp; <code>443</code> were left completely free so you never have HTTP/HTTPS conflicts.</p>
-<a class="btn" href="http://${gw_ip}:7500" target="_blank">Open Vampire Port Dashboard (:7500)</a>
-<div class="box">
-&bull; Port Dashboard (TCP/UDP &amp; 0-Max): <code>http://${gw_ip}:7500</code><br>
-&bull; Gateway Admin Terminal: <code>sudo vampire admin</code><br>
-&bull; Forward 0-Max All Ports: <code>sudo vampire add 0-65535 both</code><br>
-&bull; Setup SSH forwarding: <code>sudo vampire setup ssh</code>
-</div>
-<div class="warn">
-<strong>⚠️ Reserved System Ports — Do NOT Use:</strong><br>
-&bull; <strong>Port 2244</strong> — In use to run the program<br>
-&bull; <strong>Port 7500</strong> — Reserved for our FRP / Vampire Dashboard<br>
-&bull; <strong>Port 20000</strong> — Reserved to run the IPv4 Tunnel
-</div>
-<p style="color:#a855f7;margin-top:16px;font-size:.82rem">Powered by vampirenodes.in</p></div></body></html>
-FBHTML
-
-  cat > /etc/systemd/system/vampire-web.service << SVCEOF
-[Unit]
-Description=Vampire Hosting -- Success Verification Page (Port $SUCCESS_PORT)
-After=network.target
-
-[Service]
-Type=simple
-User=root
-WorkingDirectory=/var/www/vampire
-ExecStart=/usr/bin/python3 -m http.server $SUCCESS_PORT
-Restart=always
-RestartSec=5s
-TimeoutStopSec=2s
-KillMode=mixed
-
-[Install]
-WantedBy=multi-user.target
-SVCEOF
-
-  systemctl daemon-reload
-  systemctl enable --now vampire-web >/dev/null 2>&1
-  systemctl restart vampire-web >/dev/null 2>&1 || true
+# ON-DEMAND NODE TEST PAGES
+# Only stop the legacy unit installed by Vampire. Do not touch other web servers.
+retire_success_page() {
+  local unit=/etc/systemd/system/vampire-web.service
+  if [[ -f "$unit" ]] && grep -Fxq 'WorkingDirectory=/var/www/vampire' "$unit" &&
+      grep -Fxq 'ExecStart=/usr/bin/python3 -m http.server 8080' "$unit"; then
+    systemctl disable --now vampire-web.service || return 1
+  fi
 }
 
-start_test_page() {
-  banner
-  log_step "Starting success verification page on Port $SUCCESS_PORT..."
-  start_test_page_silent
-  log_info "Success page LIVE 24/7! Open: http://$(detect_public_ip):$SUCCESS_PORT"
+manage_test_pages() {
+  if [[ $# != 1 || ! -f "$VAMPIRE_DIR/node.env" ]]; then
+    log_error "On a Vampire node, use: sudo vampire test <port> or sudo vampire test disable"
+    return 1
+  fi
+  if [[ "$1" != disable ]]; then
+    [[ "$1" =~ ^[0-9]{1,5}$ ]] || { log_error "Expected one port or disable."; return 1; }
+    systemctl is-active --quiet vampire-agent || { log_error "Start the vampire-agent service first."; return 1; }
+  fi
+  retire_success_page
+  python3 <(emit_node_agent) --test "$@"
 }
 
 # ==============================================================================
@@ -4402,7 +4379,6 @@ show_status() {
       source "$VAMPIRE_DIR/node.env" 2>/dev/null || true
       echo -e "    Gateway IP:      ${CYAN}${GATEWAY_IP:-?}${NC}"
       echo -e "    Port Dashboard:  ${CYAN}http://${GATEWAY_IP:-?}:${DASHBOARD_PORT:-7500}${NC}"
-      echo -e "    Success Page:    ${CYAN}http://${GATEWAY_IP:-?}:${SUCCESS_PORT:-8080}${NC}"
     fi
     echo ""
     if [ -f "$VAMPIRE_DIR/frpc.toml" ]; then
@@ -4417,8 +4393,6 @@ show_status() {
     echo -e "  ${GREEN}[RUNNING]${NC} Vampire Live Sync Agent (Zero-Downtime Reload)" || true
   systemctl is-active --quiet vampire-watchdog 2>/dev/null && \
     echo -e "  ${GREEN}[RUNNING]${NC} Vampire Watchdog (Auto Self-Heal)" || true
-  systemctl is-active --quiet vampire-web 2>/dev/null && \
-    echo -e "  ${GREEN}[RUNNING]${NC} Vampire Success Page (Port $SUCCESS_PORT)" || true
 
   echo ""
   print_reserved_warning
@@ -4465,7 +4439,7 @@ do_update() {
 # ==============================================================================
 # GEMINI AI ASSISTANT
 # ==============================================================================
-GEMINI_SYSTEM_PROMPT="You are Vampire AI, the official technical support bot for VampireHosting (vampirenodes.in). Vampire v3.0 features a Custom Multi-Feature Vampire Dashboard on port 7500 (custom username/password chosen on gateway install), Dedicated IPv4 vs Shared IPv4 node allocation managed via 'sudo vampire admin' or the web dashboard (:7500), TCP & UDP port forwarding including 0-Max (0-65535) all-ports with live per-port traffic & speed monitoring, and a Success Verification Page on port 8080 (leaving ports 80 & 443 free). Always warn users NEVER to forward or bind apps to port 2244 (in use to run the program), port 7500 (reserved for Vampire FRP/Dashboard), or port 20000 (reserved to run the IPv4 tunnel)."
+GEMINI_SYSTEM_PROMPT="You are Vampire AI, the official technical support bot for VampireHosting (vampirenodes.in). Vampire v3.0 features a Custom Multi-Feature Vampire Dashboard on port 7500 (custom username/password chosen on gateway install), Dedicated IPv4 vs Shared IPv4 node allocation managed via 'sudo vampire admin' or the web dashboard (:7500), TCP & UDP port forwarding including 0-Max (0-65535) all-ports with live per-port traffic & speed monitoring, and optional test pages (sudo vampire test <port> to start and sudo vampire test disable to stop). Always warn users NEVER to forward or bind apps to port 2244 (in use to run the program), port 7500 (reserved for Vampire FRP/Dashboard), or port 20000 (reserved to run the IPv4 tunnel)."
 
 call_gemini() {
   local api_key="$1" query="$2"
@@ -4543,7 +4517,6 @@ uninstall_vampire() {
   pkill -9 -f "$VAMPIRE_DIR/vampire_node_agent.py" 2>/dev/null || true
   pkill -9 -f "frps -c $VAMPIRE_DIR" 2>/dev/null || true
   pkill -9 -f "frpc -c $VAMPIRE_DIR" 2>/dev/null || true
-  pkill -9 -f "http.server 8080" 2>/dev/null || true
   pkill -9 -f "http.server 9090" 2>/dev/null || true
 
   systemctl daemon-reload 2>/dev/null || true
@@ -4575,7 +4548,7 @@ case "$CMD" in
   247|24-7|always-on|keepalive) setup_247 "$@" ;;
   add|forward)                  add_port "$@" ;;
   remove|del)                   remove_port "$@" ;;
-  page|web|landing|success)     start_test_page ;;
+  test|page|web|landing|success) manage_test_pages "$@" ;;
   ai|ask|chat|support)          vampire_ai "$@" ;;
   status|health)                show_status ;;
   logs|log)                     show_logs "$@" ;;
@@ -4588,7 +4561,7 @@ case "$CMD" in
     echo -e "${BOLD}  USAGE${NC}\n"
     echo -e "  ${BOLD}Gateway & Node Setup:${NC}"
     echo -e "    ${CYAN}sudo vampire gateway${NC}                         Setup Gateway + Custom Dashboard (:7500) + Dedicated/Shared IPv4"
-    echo -e "    ${CYAN}sudo vampire node --server IP --token TOKEN${NC}  Connect Node Server (Success Page on :8080)"
+    echo -e "    ${CYAN}sudo vampire node --server IP --token TOKEN${NC}  Connect Node Server (test pages off by default)"
     echo -e "    ${CYAN}sudo vampire admin${NC}                           Hosting Admin Terminal (Check Shared IPv4 & Assign Node Ports)"
     echo ""
     echo -e "  ${BOLD}Port Forwarding & SSH:${NC}"
@@ -4601,7 +4574,8 @@ case "$CMD" in
     echo -e "    ${CYAN}sudo vampire 247${NC}                             Auto-config 24/7 uptime & SSH disconnect shield"
     echo -e "    ${CYAN}sudo vampire 247 app${NC}                         Daemonize any game/web app as a 24/7 service"
     echo -e "    ${CYAN}sudo vampire status${NC}                          Health, IPv4 mode, nodes & forwarded routes"
-    echo -e "    ${CYAN}sudo vampire page${NC}                            Start success verification page on Port 8080"
+    echo -e "    ${CYAN}sudo vampire test <port>${NC}                     Start an HTTP and UDP test on an assigned node port"
+    echo -e "    ${CYAN}sudo vampire test disable${NC}                    Stop all test pages on this node"
     echo -e "    ${CYAN}sudo vampire logs [gateway|node|dashboard]${NC}   View live service logs"
     echo -e "    ${CYAN}sudo vampire uninstall [-y]${NC}                  Instant <1s complete removal"
     echo ""

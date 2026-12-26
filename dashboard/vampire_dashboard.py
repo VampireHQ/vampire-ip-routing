@@ -234,7 +234,6 @@ def default_state():
             "mode": "dedicated",  # "dedicated" | "shared"
             "bind_port": 20000,
             "dashboard_port": 7500,
-            "success_port": 8080,
             "frp_internal_port": 17500,
             "frp_internal_pass": secrets.token_hex(12),
             "frp_master_token": secrets.token_hex(16),
@@ -259,20 +258,7 @@ def default_state():
                 "created_at": time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime()),
             }
         },
-        "rules": [
-            {
-                "id": "rule-success-8080",
-                "node_id": "primary",
-                "name": "Success Verification Page",
-                "proto": "tcp",
-                "mode": "single",
-                "ports": "8080",
-                "local_ip": "127.0.0.1",
-                "local_port": 8080,
-                "enabled": True,
-                "created_at": time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime()),
-            }
-        ],
+        "rules": [],
     }
 
 
@@ -285,7 +271,11 @@ def load_state():
             return st
         try:
             with open(STATE_FILE, "r", encoding="utf-8") as f:
-                return json.load(f)
+                st = json.load(f)
+            # Only retire the installer-created page. Keep user rules on 8080.
+            st["rules"] = [r for r in st["rules"] if r.get("id") != "rule-success-8080"]
+            st["gateway"].pop("success_port", None)
+            return st
         except (OSError, ValueError) as err:
             raise RuntimeError(f"Unable to read {STATE_FILE}. Existing state preserved.") from err
 
@@ -715,7 +705,6 @@ tr:hover td { background:#142130 }
 </nav>
         <div class="side-bottom">
           <p>Protected ports<br>2244, 7500, 17400, 17500 and 20000</p>
-          <a id="success-page-link" href="#" target="_blank" rel="noopener">Verification page ↗</a>
           <button class="btn btn-outline btn-sm" onclick="doLogout()">Sign out</button>
         </div>
       </aside>
@@ -941,10 +930,10 @@ tr:hover td { background:#142130 }
             <div>
               <div class="card-title">Test pages</div>
               <div style="font-size:0.84rem; color:var(--muted); margin-top:3px;">
-                No app running on a port yet? Spin up an instant <strong>Vampire Port Verification Webpage</strong> + <strong>UDP Echo Responder</strong> on your Node so you can open <code class="mono">http://GATEWAY_IP:PORT</code> in your browser to prove forwarding works!
+                Test pages are off by default. Start HTTP and UDP echo on a free assigned port here or run <code>sudo vampire test 8080</code> on the node. Stop all tests on that node with <code>sudo vampire test disable</code>.
               </div>
             </div>
-            <button class="btn btn-crimson btn-sm" onclick="removeTestPage('all')">Stop All Test Pages</button>
+            <button class="btn btn-crimson btn-sm" onclick="removeTestPage('all')">Stop tests on selected node</button>
           </div>
 
           <form onsubmit="addTestPages(event)">
@@ -1334,8 +1323,6 @@ tr:hover td { background:#142130 }
       eBadge.className = 'badge ' + (tr.frps_online ? 'badge-green' : 'badge-red');
       eBadge.innerHTML = '<span class="dot"></span>' + (tr.frps_online ? 'Tunnel online' : 'Tunnel offline');
 
-      const spLink = document.getElementById('success-page-link');
-      spLink.href = 'http://' + gw.public_ip + ':' + (gw.success_port || 8080);
 
       document.getElementById('stat-in-speed').textContent = fmtSpeed(tr.in_bps);
       document.getElementById('stat-out-speed').textContent = fmtSpeed(tr.out_bps);
@@ -1658,7 +1645,7 @@ tr:hover td { background:#142130 }
         });
       });
       if (!rows.length) {
-        tbody.innerHTML = '<tr><td colspan="5" style="text-align:center;color:var(--muted);">No temporary Test Pages active (Success Page on :8080 runs separately). Add any port above to test in your browser!</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="5" style="text-align:center;color:var(--muted);">Test pages are off. Choose a free assigned port to start one.</td></tr>';
         return;
       }
       tbody.innerHTML = rows.map(r => {
@@ -1758,7 +1745,7 @@ tr:hover td { background:#142130 }
           method: 'POST',
           body: JSON.stringify({ node_id: nid, port: portOrAll })
         });
-        showMsg('Stopped Test Page(s) and freed local port(s).', false);
+        showMsg('Stop requested. The node will release its test listeners on the next sync.', false);
         await refreshDashboard();
       } catch (err) { showMsg(err.message, true); }
     }
@@ -1981,10 +1968,15 @@ def op_add_test_pages(state, node_id, ports_spec):
 
     validate_assignment(node, ranges)
     cur = set(int(x) for x in (node.get("test_pages") or []) if str(x).isdigit())
+    occupied = {int(p["port"]) for p in node.get("listening_ports", [])}
+    mapped = {p["remotePort"] for p in build_desired_proxies_for_node(state, node)
+              if p["localPort"] != p["remotePort"] or p["localIP"] != "127.0.0.1"}
     added = []
     for s, e in ranges:
         for p in range(s, e + 1):
             if p not in INTERNAL_SKIP_PORTS:
+                if p in mapped or (p in occupied and p not in cur):
+                    raise ValueError(f"Port {p} is already in use. Choose a free assigned port.")
                 cur.add(p)
                 added.append(p)
     if len(cur) > 50:
@@ -2260,7 +2252,6 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     "mode": gw.get("mode", "dedicated"),
                     "bind_port": gw.get("bind_port", 20000),
                     "dashboard_port": gw.get("dashboard_port", 7500),
-                    "success_port": gw.get("success_port", 8080),
                     "admin_user": gw.get("admin_user", "admin") if role == "admin" else None,
                     "install_url": gw.get("install_url", "https://iproute.vampirenodes.in"),
                     "reserved_ports": RESERVED_PORTS,
@@ -2364,7 +2355,6 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     "assigned_ports": node.get("assigned_ports", ""),
                     "frp_server_port": gw.get("bind_port", 20000),
                     "frp_master_token": gw.get("frp_master_token"),
-                    "success_port": gw.get("success_port", 8080),
                     "test_pages": node.get("test_pages", []),
                     "proxies": desired,
                 })
@@ -2487,7 +2477,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     return self._send_json({
                         "ok": True,
                         "added": added,
-                        "message": f"Launched Test Page on port(s) {', '.join(map(str, added))}! Open {sample_url} in ~2 seconds.",
+                        "message": f"Requested test pages on port(s) {', '.join(map(str, added))}! Open {sample_url} in ~2 seconds.",
                     })
 
                 if path == "/api/test-pages/remove":
@@ -2604,7 +2594,6 @@ def run_cli(args):
         set_mode(state, mode)
         gw["bind_port"] = 20000
         gw["dashboard_port"] = 7500
-        gw["success_port"] = 8080
         gw["admin_user"] = admin_user
         gw["admin_salt"] = salt
         gw["admin_pass_hash"] = phash

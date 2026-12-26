@@ -19,7 +19,7 @@ Route and port forward traffic across your servers with persistent high-performa
 ```
                         [ Internet / Public Users ]
                                     │
-         (Traffic: TCP & UDP Ports, 0–65535 Max, SSH :8907, Success :8080)
+         (Traffic: TCP & UDP Ports, 0–65535 Max, SSH :8907, optional tests)
                                     ▼
                  ┌──────────────────────────────────────┐
                  │            Gateway Server            │
@@ -35,7 +35,7 @@ Route and port forward traffic across your servers with persistent high-performa
                  │            Node Server(s)            │
                  │  • Runs Games, Web, Bots, Databases  │
                  │  • Ports 80 & 443 left FREE for you! │
-                 │  • Success Verification Page (:8080) │
+                 │  • On-demand HTTP and UDP tests     │
                  └──────────────────────────────────────┘
 ```
 
@@ -69,7 +69,7 @@ curl -sSL https://iproute.vampirenodes.in | sudo bash -s -- node --server <GATEW
 
 **Once connected:**
 - **Ports `80` (HTTP) and `443` (HTTPS) are NOT claimed automatically** — zero conflicts or hassle when running Nginx, Caddy, Apache, or custom web apps!
-- **Success Verification Page** goes live on **Port `8080`**: `http://<GATEWAY_IP>:8080`
+- Test pages are disabled by default. Port 8080 is available for your applications.
 - **Custom Vampire Dashboard** is live on **Port `7500`**: `http://<GATEWAY_IP>:7500`
 
 ---
@@ -119,6 +119,20 @@ All CLI port rules sync automatically with the Vampire Dashboard (`:7500`) with 
 > Never bind applications to or forward **Port `2244`** (in use to run the program), **Port `7500`** (used for our FRP / Vampire Dashboard), or **Port `20000`** (used to run the IPv4 tunnel).
 
 ---
+
+## On-demand test pages
+
+Run these commands on the node. Replace 8907 with a free port assigned to that node.
+
+~~~bash
+sudo vampire test 8907
+# After the agent syncs, open http://GATEWAY_IP:8907/
+sudo vampire test disable
+~~~
+
+A test starts an HTTP page and UDP echo responder. Repeating a port is safe. Different ports can run together until disabled. The dashboard under Diagnostics uses the same list. Disable stops all tests for the current node at the next successful sync. It leaves ordinary rules and unrelated services intact. Test ports must be reachable through your gateway firewall.
+
+On an older node, install the current CLI and run **sudo vampire test disable** once. This disables the old vampire-web service and clears that node's tests. Updating the gateway dashboard also removes the original built-in 8080 rule while preserving custom rules. Existing firewall settings are left alone.
 
 ## Create ports in the dashboard
 
@@ -193,7 +207,7 @@ sudo vampire 247 run "java -Xmx4G -jar server.jar nogui"
 | Command | Description |
 | :--- | :--- |
 | `sudo vampire gateway` | Setup Gateway + Custom Dashboard (`:7500`) + Dedicated/Shared IPv4 |
-| `sudo vampire node --server <IP> --token <TOKEN>` | Connect Node Server (Success Page on `:8080`, leaves `80`/`443` free) |
+| `sudo vampire node --server <IP> --token <TOKEN>` | Connect node with no automatic test page |
 | `sudo vampire admin` | Launch Gateway Hosting Admin Terminal (Shared IPv4 & Node Port Allocation) |
 | `sudo vampire add 0-65535 [tcp\|udp\|both]` | Forward `0–Max` (`0–65535`) TCP & UDP ports (skips `2244`, `7500` & `20000`) |
 | `sudo vampire add <port\|range> [proto]` | Forward a specific port or range (`tcp`, `udp`, or `both`) |
@@ -203,7 +217,8 @@ sudo vampire 247 run "java -Xmx4G -jar server.jar nogui"
 | `sudo vampire 247 app` | Interactive 24/7 service daemonizer wizard |
 | `sudo vampire status` | Check service health, IPv4 mode, nodes & active routes |
 | `sudo vampire logs [gateway\|node\|dashboard]` | View real-time tunnel & dashboard logs |
-| `sudo vampire page` | Start or restart Success Verification Page on Port `8080` |
+| `sudo vampire test <port>` | Start a test page on an assigned port |
+| `sudo vampire test disable` | Stop all test pages on this node |
 | `sudo vampire update` | Update vampire CLI to latest release |
 | `sudo vampire uninstall [-y]` | Instant `<1s` complete removal of all Vampire services |
 
@@ -216,4 +231,4 @@ sudo vampire 247 run "java -Xmx4G -jar server.jar nogui"
 | **`<GATEWAY_IP>:2244`** | **Program Runtime Port** | In use to run the program (**Reserved — Do NOT Forward**) |
 | **`http://<GATEWAY_IP>:7500`** | **Custom Vampire Dashboard** | Port Management (TCP/UDP, `0–Max`), Live Traffic & Shared IPv4 (**Reserved — Do NOT Forward**) |
 | **`<GATEWAY_IP>:20000`** | **IPv4 Tunnel Engine** | High-speed Gateway ↔ Node tunnel (**Reserved — Do NOT Forward**) |
-| **`http://<GATEWAY_IP>:8080`** | **Success Verification Page** | Confirms routing is live without taking ports `80` or `443` |
+| `http://<GATEWAY_IP>:<port>/` | Optional HTTP test | Available only after a test is requested |

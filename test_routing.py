@@ -1,5 +1,6 @@
 from pathlib import Path
 import socket
+import urllib.request
 import tempfile
 import threading
 import unittest
@@ -207,6 +208,90 @@ class RoutingTests(unittest.TestCase):
             self.assertTrue(marker.exists())
             agent.configure_ssh22('default')
             self.assertFalse(marker.exists())
+
+    def test_legacy_page_migration(self):
+        self.assertEqual(self.state['rules'], [])
+        self.assertEqual(self.node['test_pages'], [])
+        self.assign('8080')
+        custom, _ = d.op_add_rule(self.state,'primary','My app','tcp','8080')
+        self.state['rules'].append(dict(custom,id='rule-success-8080'))
+        with tempfile.TemporaryDirectory() as folder, patch.multiple(d,VAMPIRE_DIR=folder,
+                STATE_FILE=folder+'/state.json'):
+            d.save_state(self.state)
+            self.assertEqual(d.load_state()['rules'], [custom])
+        installer = Path('vampire.sh').read_text(encoding='utf8')
+        self.assertNotIn('start_test_page_silent',installer)
+        self.assertNotIn('enable --now vampire-web',installer)
+        self.assertIn('disable --now vampire-web.service',installer)
+        self.assertNotIn('http.server 8080" 2>',installer)
+
+    def test_invalid_page_requests(self):
+        for args in ([],['all'],['0'],['65536'],['7500'],['8000-8500'],['disable','8080']):
+            with self.assertRaises(ValueError):
+                agent.manage_test_pages(args)
+        self.node['listening_ports'] = [{'proto':'tcp','port':8907}]
+        d.op_add_rule(self.state,'primary','app','tcp','8909',local_port=80)
+        for p in ('8906','8907','8909'):
+            with self.assertRaises(ValueError):
+                d.op_add_test_pages(self.state,'primary',p)
+        self.assertEqual(self.node['test_pages'],[])
+
+    def test_disable_old_gateway(self):
+        with patch.object(agent,'load_env',return_value={'GATEWAY_IP':'localhost','TOKEN':'test'}), \
+                patch.object(agent.urllib.request,'urlopen') as call, patch.object(agent.json,'load') as load:
+            load.side_effect = [{'ok':True}, {'rules':[
+                {'id':'custom','ports':'8080','node_id':'primary'},
+                {'id':'rule-success-8080','ports':'8080','node_id':'primary'}]}, {'ok':True}]
+            agent.manage_test_pages(['disable'])
+            self.assertEqual(call.call_count,3)
+            req=call.call_args[0][0]
+            self.assertTrue(req.full_url.endswith('/api/rules/delete'))
+            self.assertEqual(agent.json.loads(req.data),{'id':'rule-success-8080'})
+
+    def test_page_lifecycle(self):
+        with tempfile.TemporaryDirectory() as folder, patch.multiple(d, VAMPIRE_DIR=folder,
+                STATE_FILE=folder+'/state.json', INTERNAL_KEY_FILE=folder+'/internal.key'), \
+                patch.multiple(agent,NODE_ENV_FILE=folder+'/node.env',VAMPIRE_DIR=folder,
+                               FRPC_TOML=folder+'/frpc.toml'), \
+                patch.object(agent,'scan_listening_ports',return_value=[]), \
+                d.ThreadedHTTPServer(('127.0.0.1',0),d.DashboardHandler) as server:
+            with socket.socket() as tmp:
+                tmp.bind(('127.0.0.1',0))
+                port = tmp.getsockname()[1]
+            d.set_mode(self.state,'shared')
+            self.assign(str(port))
+            other = d.op_create_node(self.state,'Other','8907')
+            d.op_add_test_pages(self.state,other['id'],'8907')
+            d.save_state(self.state)
+            Path(agent.NODE_ENV_FILE).write_text(f"GATEWAY_IP=127.0.0.1\nTOKEN={self.node['token']}\nDASHBOARD_PORT={server.server_port}\n")
+            threading.Thread(target=server.serve_forever,daemon=True).start()
+            try:
+                def sync():
+                    return agent.sync_once(apply_reload=False,start_listeners=True)['proxies']
+                self.assertEqual(sync(),[])
+                agent.manage_test_pages([str(port)])
+                self.assertEqual(len(sync()),2)
+                agent.manage_test_pages([str(port)])
+                self.assertEqual(len(sync()),2)
+                with urllib.request.urlopen(f'http://127.0.0.1:{port}/',timeout=3) as reply:
+                    self.assertIn(f'Port {port} Works!'.encode(),reply.read())
+                    self.assertEqual(reply.headers['Cache-Control'],'no-store')
+                with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as udp:
+                    udp.settimeout(3)
+                    udp.sendto(b'ping',('127.0.0.1',port))
+                    self.assertEqual(udp.recv(128),f'VAMPIRE_PONG:{port}'.encode())
+                agent.manage_test_pages(['disable'])
+                agent.manage_test_pages(['disable'])
+                self.assertEqual(sync(),[])
+                self.assertNotIn(port,agent.ACTIVE_TEST_PAGES)
+                with socket.socket() as tcp, socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as udp:
+                    tcp.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
+                    tcp.bind(('127.0.0.1',port))
+                    udp.bind(('127.0.0.1',port))
+                self.assertEqual(d.load_state()['nodes'][other['id']]['test_pages'],[8907])
+            finally:
+                agent.sync_test_pages([], 'localhost', 'fixture')
+                server.shutdown()
 
     def test_installer(self):
         installer = Path('vampire.sh').read_text(encoding='utf8')

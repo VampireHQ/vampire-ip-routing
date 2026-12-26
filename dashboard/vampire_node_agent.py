@@ -10,6 +10,7 @@ Synchronizes a Vampire Node with the Gateway Vampire Dashboard (:7500):
 """
 
 from pathlib import Path
+import html
 import hashlib
 import json
 import os
@@ -36,7 +37,7 @@ TEST_LOCK = threading.Lock()
 
 def render_test_page_html(port, gateway_ip, node_name):
     ts = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime())
-    host = socket.gethostname()
+    gateway_ip = html.escape(str(gateway_ip))
     return f"""<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1.0">
 <title>Port {port} Verified — Vampire IP Routing</title>
 <style>body{{background:#07070c;color:#f1f5f9;font-family:system-ui,-apple-system,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:16px}}
@@ -51,9 +52,9 @@ h1{{background:linear-gradient(135deg,#fff 20%,#38bdf8 65%,#c084fc 100%);-webkit
 <h1>🦇 Port {port} Works!</h1>
 <p style="color:#94a3b8;font-size:.94rem;">Traffic to <strong>{gateway_ip}:{port}</strong> successfully routed through the Vampire Tunnel directly into your Node server.</p>
 <div class="box">
-&bull; Verified Public Port: <strong style="color:#4ade80;">{port} (TCP HTTP + UDP Echo)</strong><br>
+&bull; HTTP test port: <strong style="color:#4ade80;">{port} (TCP)</strong><br>
 &bull; Gateway Endpoint: <code>{gateway_ip}:{port}</code><br>
-&bull; Node Name / Host: <code>{node_name} ({host})</code><br>
+&bull; Node: <code>{html.escape(str(node_name))}</code><br>
 &bull; Verified At: <code>{ts}</code>
 </div>
 <a class="btn" href="http://{gateway_ip}:7500" target="_blank">Manage or Stop Test Page in Dashboard (:7500)</a>
@@ -77,6 +78,7 @@ def _tcp_test_loop(sock, stop_evt, port, gateway_ip, node_name):
             body = render_test_page_html(port, gateway_ip, node_name).encode("utf-8")
             hdr = (
                 "HTTP/1.1 200 OK\r\n"
+                "Cache-Control: no-store\r\n"
                 "Content-Type: text/html; charset=utf-8\r\n"
                 f"Content-Length: {len(body)}\r\n"
                 "Connection: close\r\n\r\n"
@@ -124,46 +126,26 @@ def sync_test_pages(desired_ports, gateway_ip, node_name):
             if p in ACTIVE_TEST_PAGES:
                 continue
             stop_evt = threading.Event()
-            tsock = None
-            usock = None
+            # Acquire both sockets before serving. Never leave a partial test.
+            tsock = usock = None
             try:
                 tsock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
                 tsock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
                 tsock.bind(("127.0.0.1", p))
                 tsock.listen(16)
                 tsock.settimeout(1.0)
-                threading.Thread(
-                    target=_tcp_test_loop,
-                    args=(tsock, stop_evt, p, gateway_ip, node_name),
-                    daemon=True,
-                ).start()
-            except OSError:
-                if tsock:
-                    try:
-                        tsock.close()
-                    except Exception:
-                        pass
-                tsock = None
-
-            try:
                 usock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
                 usock.bind(("127.0.0.1", p))
                 usock.settimeout(1.0)
-                threading.Thread(
-                    target=_udp_test_loop,
-                    args=(usock, stop_evt, p),
-                    daemon=True,
-                ).start()
             except OSError:
-                if usock:
-                    try:
-                        usock.close()
-                    except Exception:
-                        pass
-                usock = None
+                for sock in (tsock, usock):
+                    if sock is not None:
+                        sock.close()
+                continue
+            ACTIVE_TEST_PAGES[p] = {"stop": stop_evt, "tcp": tsock, "udp": usock}
+            threading.Thread(target=_tcp_test_loop, args=(tsock, stop_evt, p, gateway_ip, node_name), daemon=True).start()
+            threading.Thread(target=_udp_test_loop, args=(usock, stop_evt, p), daemon=True).start()
 
-            if tsock or usock:
-                ACTIVE_TEST_PAGES[p] = {"stop": stop_evt, "tcp": tsock, "udp": usock}
 
 
 def load_env(path):
@@ -548,7 +530,69 @@ def configure_ssh22(mode):
         time.sleep(2)
 
 
+def manage_test_pages(args):
+    if len(args) != 1:
+        raise ValueError("Usage: sudo vampire test <port> | sudo vampire test disable")
+    arg = args[0].lower()
+    stop = arg == "disable"
+    if not stop:
+        if not re.fullmatch(r"[0-9]{1,5}", arg) or not 1 <= int(arg) <= 65535 or int(arg) in SKIP_PORTS:
+            raise ValueError("Choose one unreserved port between 1 and 65535.")
+        port = int(arg)
+    env = load_env(NODE_ENV_FILE)
+    gateway = env.get("GATEWAY_IP")
+    if not gateway or not env.get("TOKEN"):
+        raise ValueError("Run this command on an installed Vampire node.")
+    base = "http://{}:{}".format(gateway, env.get("DASHBOARD_PORT", "7500"))
+
+    def request(path, data=None):
+        req = urllib.request.Request(base + path,
+            headers={"X-Vampire-Token": env["TOKEN"], "Content-Type": "application/json"},
+            data=json.dumps(data).encode() if data is not None else None)
+        try:
+            with urllib.request.urlopen(req, timeout=8) as response:
+                return json.load(response)
+        except urllib.error.HTTPError as err:
+            raise ValueError(json.loads(err.read()).get("error", str(err))) from err
+
+    if stop:
+        result = request("/api/test-pages/remove", {"port":"all"})
+        if not result.get("ok"):
+            raise ValueError("Gateway did not confirm the stop request.")
+        print("All test pages disabled for this node. Listeners stop on the next agent sync.")
+        # Older gateways have a separate built-in rule. Remove only that exact ID.
+        for rule in request("/api/overview").get("rules", []):
+            if (rule.get("id") == "rule-success-8080" and rule.get("node_id") == "primary"
+                    and rule.get("ports") == "8080"):
+                request("/api/rules/delete", {"id": "rule-success-8080"})
+                print("Removed the legacy Vampire 8080 test rule.")
+                break
+        return
+
+    node = next(iter(request("/api/overview")["nodes"].values()))
+    if port not in node.get("test_pages", []):
+        try:
+            with socket.socket() as tcp, socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
+                tcp.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                tcp.bind(("127.0.0.1", port))
+                tcp.listen(1)
+                udp.bind(("127.0.0.1", port))
+        except OSError as err:
+            raise ValueError(f"Local port {port} is unavailable. Choose a free TCP and UDP port.") from err
+    result = request("/api/test-pages/add", {"ports":str(port)})
+    if not result.get("ok") or port not in result.get("added", []):
+        raise ValueError("Gateway did not confirm the requested port.")
+    print(f"Requested http://{gateway}:{port}/ - allow a few seconds for agent sync.")
+    print("Stop all test pages on this node: sudo vampire test disable")
+
+
 def main():
+    if sys.argv[1:2] == ["--test"]:
+        try:
+            return manage_test_pages(sys.argv[2:])
+        except (ValueError, OSError) as err:
+            sys.exit(str(err))
+
     if sys.argv[1:2] == ["--ssh22"]:
         try:
             return configure_ssh22(sys.argv[2] if len(sys.argv) == 3 else "")
