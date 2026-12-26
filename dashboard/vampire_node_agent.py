@@ -9,6 +9,7 @@ Synchronizes a Vampire Node with the Gateway Vampire Dashboard (:7500):
 - Hot-reloads `frpc` via local admin API (127.0.0.1:17400) with zero tunnel drops.
 """
 
+from pathlib import Path
 import hashlib
 import json
 import os
@@ -361,21 +362,69 @@ def ssh_candidates(node, rules):
         yield port
 
 
-def ssh_host_keys(host, port):
-    """Read public host keys for one configured endpoint without authenticating."""
+def ssh_host_keys(host, port, diagnostics=None):
+    """Fetch host public keys only, with no authentication or password input."""
     if host.startswith("-"):
         raise ValueError("Invalid gateway address.")
+    family = ["-6"] if host == "::1" else ["-4"] if host == "127.0.0.1" else []
     try:
         result = subprocess.run(
-            ["ssh-keyscan", "-T", "3", "-p", str(port), "-t", "ed25519,ecdsa,rsa", host],
-            capture_output=True, text=True, timeout=6,
+            ["ssh-keyscan", *family, "-T", "4", "-p", str(port), host],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace", timeout=8,
         )
     except FileNotFoundError as err:
-        raise ValueError("Install the OpenSSH client (ssh-keyscan) on this node first.") from err
+        raise ValueError("Install openssh-client on the node. ssh-keyscan is missing.") from err
     except subprocess.TimeoutExpired:
+        if diagnostics is not None:
+            diagnostics.append("ssh-keyscan timed out")
         return set()
-    return {tuple(line.split()[1:3]) for line in result.stdout.splitlines()
+    keys = {tuple(line.split()[1:3]) for line in result.stdout.splitlines()
             if not line.startswith("#") and len(line.split()) >= 3}
+    if not keys and diagnostics is not None:
+        lines = [line for line in result.stderr.splitlines() if not line.startswith("#")]
+        if lines:
+            diagnostics.append(ascii(lines[-1][:180]))
+        else:
+            diagnostics.append(f"ssh-keyscan returned no keys (exit {result.returncode})")
+    return keys
+
+
+def local_ssh_endpoint(port):
+    failures = []
+    fallback = None
+    for host in ("127.0.0.1", "::1"):
+        details = []
+        keys = ssh_host_keys(host, port, details)
+        if keys:
+            return host, keys
+        # A key scan can fail even when sshd is listening. Require an SSH
+        # identification line before using the node's public host key files.
+        try:
+            with socket.create_connection((host, port), timeout=3) as conn:
+                with conn.makefile("rb") as stream:
+                    banner = stream.readline(256)
+                if banner.startswith((b"SSH-2.0-", b"SSH-1.99-")):
+                    fallback = fallback or host
+                    details.append("SSH answered but did not supply a key")
+                else:
+                    details.append("no SSH identification line")
+        except OSError as err:
+            details.append(str(err))
+        failures.append(f"[{host}]:{port} - " + ", ".join(details))
+    if fallback:
+        keys = set()
+        for path in Path("/etc/ssh").glob("ssh_host_*_key.pub"):
+            try:
+                parts = path.read_bytes().split()[:2]
+                if len(parts) == 2:
+                    keys.add(tuple(x.decode("ascii") for x in parts))
+            except (OSError, UnicodeError):
+                continue
+        if keys:
+            print("SSH answered locally. Checking the tunnel against /etc/ssh host public keys.")
+            return fallback, keys
+    raise ValueError("No SSH host key on either loopback address. No changes made.\n"
+                     + "\n".join(failures) + "\nCheck: sudo journalctl -u ssh -n 20 --no-pager -l")
 
 
 def offer_root_password():
@@ -409,18 +458,19 @@ def setup_ssh(args):
     with urllib.request.urlopen(urllib.request.Request(base + "/api/overview", headers=headers), timeout=6) as res:
         info = json.load(res)
     node = next(iter(info["nodes"].values()))
-    print(f"{node['name']} • {info['gateway']['mode']} IPv4 • Allowed ports {node['assigned_ports']}")
-    local_keys = ssh_host_keys("127.0.0.1", local)
-    if not local_keys:
-        hint = " If the previous installer moved SSH to 24, use sudo vampire setup ssh auto 24." if local == 22 else ""
-        raise ValueError(f"No SSH host key on 127.0.0.1:{local}. Check sshd.{hint} Nothing changed.")
+    print(f"{node['name']} | {info['gateway']['mode']} IPv4 | Allowed ports {node['assigned_ports']}")
+    local_ip, local_keys = local_ssh_endpoint(local)
+    address = "[::1]" if local_ip == "::1" else local_ip
+    print(f"Local SSH answered on {address}:{local}.")
+    if local_ip == "::1" and not info["gateway"].get("ssh_ipv6"):
+        raise ValueError("SSH answered on IPv6 only. Update the gateway dashboard for ::1 support. No changes made.")
 
     candidates = ssh_candidates(node, info["rules"]) if auto else [int(args[0])]
     for attempt, public in enumerate(candidates):
         if attempt >= 32:
             raise ValueError("32 ports were unavailable. Specify a free assigned port manually.")
         req = urllib.request.Request(base + "/api/ssh", headers=headers,
-                                     data=json.dumps({"public": public, "local": local}).encode())
+                                     data=json.dumps({"public": public, "local": local, "local_ip": local_ip}).encode())
         try:
             with urllib.request.urlopen(req, timeout=8) as res:
                 reply = json.load(res)
@@ -434,20 +484,23 @@ def setup_ssh(args):
                 continue
             raise ValueError(message) from err
         rule = reply.get("rule") or {}
-        if not reply.get("ok") or rule.get("ports") != str(public) or rule.get("local_port") != local:
+        if (not reply.get("ok") or rule.get("ports") != str(public) or rule.get("local_port") != local
+                or rule.get("local_ip") != local_ip):
             raise ValueError("Gateway did not confirm the requested SSH mapping.")
         break
     else:
         raise ValueError("No unused TCP port in this node's assignment. Free a port or request a larger range.")
 
-    print(f"Saved {gateway}:{public} → 127.0.0.1:{local}. Waiting for the tunnel...", flush=True)
+    print(f"Saved {gateway}:{public} -> {address}:{local}. Waiting for the tunnel...", flush=True)
     deadline = time.monotonic() + 30
     while True:
-        remote_keys = ssh_host_keys(gateway, public)
+        details = []
+        remote_keys = ssh_host_keys(gateway, public, details)
         if local_keys.intersection(remote_keys):
             break
         if time.monotonic() >= deadline:
-            raise ValueError(f"Rule saved but could not verify this node at {gateway}:{public}. "
+            reason = "Host key mismatch" if remote_keys else ", ".join(details)
+            raise ValueError(f"Rule saved but could not verify this node at {gateway}:{public}. {reason}. "
                              "Check the agent, tunnel and gateway firewall. Root password unchanged.")
         time.sleep(2)
     print(f"SSH host key verified. Test in a second terminal: ssh -p {public} USER@{gateway}")

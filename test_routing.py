@@ -3,7 +3,7 @@ import socket
 import tempfile
 import threading
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from dashboard import vampire_dashboard as d, vampire_node_agent as agent
 
@@ -114,7 +114,7 @@ class RoutingTests(unittest.TestCase):
                 token = self.node['token']
                 Path(agent.NODE_ENV_FILE).write_text(f"GATEWAY_IP=127.0.0.1\nTOKEN={token}\nDASHBOARD_PORT={server.server_port}\n")
                 with patch.object(agent,'offer_root_password') as prompt:
-                    with patch.object(agent,'ssh_host_keys',return_value=set()):
+                    with patch.object(agent,'local_ssh_endpoint',side_effect=ValueError('No SSH host key')):
                         with self.assertRaisesRegex(ValueError,'No SSH host key'):
                             agent.setup_ssh([])
                     self.assertFalse(any(r.get('service')=='ssh' for r in d.load_state()['rules']))
@@ -131,6 +131,41 @@ class RoutingTests(unittest.TestCase):
                     self.assertEqual([(r['ports'],r['local_port']) for r in rules],[('32774',22)])
             finally:
                 server.shutdown()
+
+    def test_ipv6_ssh(self):
+        with patch.object(agent, 'ssh_host_keys', side_effect=[set(),{'host'}]), \
+                patch.object(agent.socket,'create_connection',side_effect=ConnectionRefusedError):
+            self.assertEqual(agent.local_ssh_endpoint(22),('::1',{'host'}))
+        d.op_ssh(self.state,'primary',8907,22,'::1')
+        self.assertEqual(self.proxies()[0]['localIP'],'::1')
+        d.op_ssh(self.state,'primary',8907,22)
+        self.assertEqual(self.proxies()[0]['localIP'],'::1')
+        with self.assertRaises(ValueError):
+            d.op_ssh(self.state,'primary',8907,22,'192.0.2.5')
+
+    def test_local_public_key_fallback(self):
+        with patch.object(agent,'ssh_host_keys',return_value=set()), \
+                patch.object(agent.socket,'create_connection') as connect, \
+                patch.object(agent.Path,'glob') as files:
+            stream = connect.return_value.__enter__.return_value.makefile.return_value.__enter__.return_value
+            stream.readline.return_value = b'SSH-2.0-OpenSSH_test'
+            public_file = Mock()
+            public_file.read_bytes.return_value = b'ssh-ed25519 test-public-key node'
+            files.return_value = [public_file]
+            self.assertEqual(agent.local_ssh_endpoint(22), ('127.0.0.1',{('ssh-ed25519','test-public-key')}))
+            stream.readline.return_value = b'HTTP/1.1 200'
+            with self.assertRaises(ValueError):
+                agent.local_ssh_endpoint(22)
+
+    def test_local_errors(self):
+        with patch.object(agent.subprocess,'run') as scan, \
+                patch.object(agent.socket,'create_connection',side_effect=ConnectionRefusedError('refused')):
+            scan.return_value.stdout = ''
+            scan.return_value.stderr = 'key exchange failed'
+            with self.assertRaises(ValueError) as ctx:
+                agent.local_ssh_endpoint(22)
+            for msg in ('127.0.0.1','::1','refused','key exchange failed'):
+                self.assertIn(msg,str(ctx.exception))
 
     def test_root_prompt(self):
         with patch.object(agent.sys.stdin,'isatty',return_value=True), \

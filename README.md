@@ -165,7 +165,7 @@ sudo vampire setup ssh 8907 22
 ssh -p 8907 USER@GATEWAY_IP
 ~~~
 
-The CLI compares the local and routed SSH host keys. The dashboard **Set up SSH** button saves a mapping without checking the local service. Allow the public TCP port through the gateway firewall. Verify access in another session. This keeps existing SSH authentication, accounts and listeners unchanged. Other explicit rules and auto-forwarding can still expose the original port. Remove old rules and review automatic forwarding if needed.
+The CLI checks IPv4 loopback (127.0.0.1) and then IPv6 loopback (::1). IPv6 forwarding requires an updated gateway dashboard. If ssh-keyscan fails locally but the listener returns an SSH banner, the CLI uses the public host key files in /etc/ssh for comparison. It still requires a matching key through the gateway before asking about the root password. The dashboard **Set up SSH** button saves a mapping without checking the local service. Allow the public TCP port through the gateway firewall. Verify access in another session. This keeps existing SSH authentication, accounts and listeners unchanged. Other explicit rules and auto-forwarding can still expose the original port. Remove old rules and review automatic forwarding if needed.
 
 ---
 

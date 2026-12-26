@@ -1393,7 +1393,7 @@ tr:hover td { background:#142130 }
         rTbody.innerHTML = rules.map(r => {
           const nName = (d.nodes[r.node_id] && d.nodes[r.node_id].name) || r.node_id;
           const pDisp = r.ports === '0-65535' ? '0-65535 (0–Max All Ports)' : r.ports;
-          const lDisp = r.local_ip + ':' + (r.mode !== 'single' ? 'same' : (r.local_port || r.ports));
+          const lDisp = (r.local_ip === '::1' ? '[::1]' : r.local_ip) + ':' + (r.mode !== 'single' ? 'same' : (r.local_port || r.ports));
           return `<tr>
             <td><strong>${esc(r.name)}</strong></td>
             <td>${esc(nName)}</td>
@@ -1830,7 +1830,7 @@ def set_mode(state, mode):
     state["gateway"]["mode"] = mode
 
 
-def op_ssh(state, nid, public, local):
+def op_ssh(state, nid, public, local, local_ip=None):
     if nid not in state["nodes"]:
         raise ValueError("Unknown node.")
     for port in (public, local):
@@ -1838,6 +1838,11 @@ def op_ssh(state, nid, public, local):
             raise ValueError("Choose an unreserved SSH port from 1 to 65535.")
     node = state["nodes"][nid]
     validate_assignment(node, [(public, public)])
+    if local_ip is None:
+        local_ip = next((r.get("local_ip") for r in state["rules"]
+                         if r.get("service") == "ssh" and r["node_id"] == nid), "127.0.0.1")
+    if local_ip not in ("127.0.0.1", "::1"):
+        raise ValueError("SSH must target a loopback address.")
     if public in node.get("test_pages", []):
         raise ValueError("Stop the test page on this port first.")
     for rule in state["rules"]:
@@ -1858,7 +1863,7 @@ def op_ssh(state, nid, public, local):
     if public != local and any(p["proto"] == "tcp" and p["port"] == public for p in node.get("listening_ports", [])):
         raise ValueError("Another node service listens on that port. Choose another public port.")
     state["rules"] = [r for r in state["rules"] if not (r["node_id"] == nid and r.get("service") == "ssh")]
-    rule, _ = op_add_rule(state, nid, "SSH", "tcp", str(public), local_port=local)
+    rule, _ = op_add_rule(state, nid, "SSH", "tcp", str(public), local_ip=local_ip, local_port=local)
     rule["service"] = "ssh"
     # A single SSH mapping takes precedence over catch-all and range rules.
     state["rules"].insert(0, state["rules"].pop())
@@ -2259,6 +2264,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     "admin_user": gw.get("admin_user", "admin") if role == "admin" else None,
                     "install_url": gw.get("install_url", "https://iproute.vampirenodes.in"),
                     "reserved_ports": RESERVED_PORTS,
+                    "ssh_ipv6": True,
                 },
                 "nodes": nodes_out,
                 "rules": rules_out,
@@ -2409,7 +2415,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
                 if path == "/api/ssh":
                     nid = body.get("node_id") if role == "admin" else scoped_node
-                    rule = op_ssh(state, nid, body.get("public"), body.get("local"))
+                    rule = op_ssh(state, nid, body.get("public"), body.get("local"), body.get("local_ip"))
                     save_state(state)
                     return self._send_json({"ok": True, "rule": rule})
 
