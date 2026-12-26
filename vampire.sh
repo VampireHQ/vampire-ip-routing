@@ -195,9 +195,11 @@ INTERNAL_KEY_FILE = os.path.join(VAMPIRE_DIR, "internal.key")
 RESERVED_PORTS = {
     2244: "In use to run the program",
     7500: "Reserved for our FRP / Vampire Dashboard",
+    17400: "Node control interface",
+    17500: "Gateway control interface",
     20000: "Reserved to run the IPv4 Routing Tunnel",
 }
-INTERNAL_SKIP_PORTS = {2244, 7500, 20000, 17400, 17500}
+INTERNAL_SKIP_PORTS = set(RESERVED_PORTS)
 MAX_DIRECT_EXPAND = 500
 
 STATE_LOCK = threading.RLock()
@@ -245,7 +247,7 @@ def parse_port_ranges(spec, reject_explicit_reserved=True):
     for part in raw.split(","):
         part = part.strip()
         if not part:
-            continue
+            raise ValueError("Remove empty entries between commas.")
         if part in ("all", "0-max", "1-max", "*"):
             ranges.append((1, 65535))
             skipped.update(RESERVED_PORTS.keys())
@@ -274,11 +276,6 @@ def parse_port_ranges(spec, reject_explicit_reserved=True):
             ranges.append((eff_start, end))
         elif re.match(r"^\d+$", part):
             p = int(part)
-            if p == 0:
-                ranges.append((1, 65535))
-                skipped.update(RESERVED_PORTS.keys())
-                is_all = True
-                continue
             if p < 1 or p > 65535:
                 raise ValueError(f"Port {p} out of range (1-65535).")
             if p in RESERVED_PORTS:
@@ -288,7 +285,7 @@ def parse_port_ranges(spec, reject_explicit_reserved=True):
                 continue
             ranges.append((p, p))
         else:
-            raise ValueError(f"Invalid port format '{part}'. Use e.g. 25565, 30000-30050, or 0-65535.")
+            raise ValueError(f"Invalid port format '{part}'. Use e.g. 8907-9987, 25565.")
 
     if not ranges:
         raise ValueError("No valid ports specified.")
@@ -441,10 +438,8 @@ def load_state():
         try:
             with open(STATE_FILE, "r", encoding="utf-8") as f:
                 return json.load(f)
-        except Exception:
-            st = default_state()
-            save_state(st)
-            return st
+        except (OSError, ValueError) as err:
+            raise RuntimeError(f"Unable to read {STATE_FILE}. Existing state preserved.") from err
 
 
 def save_state(state):
@@ -478,9 +473,8 @@ def build_desired_proxies_for_node(state, node):
       - Reserved system ports (7500, 20000)
       - Single / mapped / range / 0-Max (0-65535) rules + auto_forward listening sockets
     """
-    gw_mode = state["gateway"].get("mode", "dedicated")
     node_id = node["id"]
-    assigned_spec = "0-65535" if gw_mode == "dedicated" else node.get("assigned_ports", "")
+    assigned_spec = node.get("assigned_ports", "")
     if not assigned_spec.strip():
         return []
 
@@ -513,7 +507,7 @@ def build_desired_proxies_for_node(state, node):
         }
 
     # 1. Process explicit rules for this node
-    for rule in state.get("rules", []):
+    for rule in sorted(state.get("rules", []), key=lambda item: item.get("mode") != "single"):
         if rule.get("node_id") != node_id or not rule.get("enabled", True):
             continue
         proto_mode = rule.get("proto", "both").lower()
@@ -935,6 +929,38 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       font-size: 0.78rem; color: #e2e8f0; word-break: break-all; margin-top: 8px;
     }
     .hidden { display: none !important; }
+    :root { color-scheme:dark; --bg:#080d17; --card:#101929; --border:#29364d; --muted:#adbbd1; --dim:#93a7c4; --cyan:#5ce1db; }
+    body::before { background:radial-gradient(ellipse,#30245760,transparent 70%); }
+    .card,.stat-card,.topbar { border-radius:15px; box-shadow:0 6px 20px #03061030; }
+    .stat-card { background:linear-gradient(120deg,#17233a,#101929); }
+    .quick-bar { background:#13283a; border-color:#24516a; }
+    input,select { min-width:0; background:#090f1d; border-color:#354564; }
+    .field { min-width:0; }
+    .field label, th { letter-spacing:.07em; font-size:.73rem; }
+    th { background:#162238; }
+    :focus-visible { outline:3px solid #65e7da; outline-offset:3px; }
+    .hint { font-size:.86rem; color:var(--muted); overflow-wrap:anywhere; }
+    .port-dialog { margin:auto; width:min(460px,94vw); padding:24px; color:var(--text); background:var(--card); border:1px solid #475877; border-radius:18px; }
+    .port-dialog::backdrop { background:#020617cc; backdrop-filter:blur(4px); }
+    .port-dialog form { display:grid; gap:16px; }
+    .port-dialog .quick-actions { justify-content:flex-end; }
+    .port-dialog h2 { font-size:1.25rem; overflow-wrap:anywhere; }
+    .preview { color:var(--cyan); font-size:.88rem; }
+    .port-types { margin:0 0 16px; }
+    .port-types [aria-pressed="true"] { background:#244359; color:#91fff0; border-color:#54dccb; }
+    #create-port-form .form-grid { grid-template-columns:repeat(auto-fit,minmax(min(215px,100%),1fr)); }
+    .preview.invalid { color:#fda4af; }
+    #global-msg { position:sticky; top:10px; z-index:8; backdrop-filter:blur(20px); }
+    @media(max-width:640px) {
+      .wrap { padding:12px 10px 40px; }
+      .card,.topbar,.stat-card,.quick-bar { padding:14px; }
+      .form-grid { grid-template-columns:1fr; }
+      .stats-grid { grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
+      .stat-card { overflow-wrap:anywhere; }
+      .quick-actions .btn { flex:1; }
+      .card-header>div { flex-wrap:wrap; max-width:100%; }
+      input,select { font-size:16px; }
+    }
   </style>
 </head>
 <body>
@@ -944,14 +970,9 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       <div class="warn-left">
         <div class="warn-icon">⚠️</div>
         <div>
-          <div class="warn-title">Reserved Vampire System Ports &mdash; Do NOT Forward or Bind Apps to These Ports</div>
-          <div class="warn-sub">When forwarding single ports or <strong>0&ndash;Max (0&ndash;65535)</strong> ranges on TCP/UDP, these three ports are protected automatically:</div>
+          <div class="warn-title">Protected ports</div>
+          <div class="warn-sub">Ranges automatically skip 2244, 7500, 17400, 17500 and 20000.</div>
         </div>
-      </div>
-      <div class="warn-pills">
-        <span class="warn-pill">🚫 Port 2244 &mdash; In Use to Run the Program</span>
-        <span class="warn-pill">🚫 Port 7500 &mdash; Vampire FRP / Dashboard</span>
-        <span class="warn-pill">🚫 Port 20000 &mdash; IPv4 Routing Tunnel</span>
       </div>
     </div>
 
@@ -1058,27 +1079,34 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
         <!-- ADD PORT / 0-MAX FORWARDING -->
         <div class="card">
           <div class="card-header">
-            <div class="card-title">➕ Add TCP / UDP Port Forward (Single, Range, or 0&ndash;Max)</div>
-            <span style="font-size:0.8rem; color:var(--muted);">Zero-downtime hot-reload (ports 2244, 7500 &amp; 20000 auto-protected)</span>
+            <div>
+              <div class="card-title">Port forwarding</div>
+              <div class="hint" id="active-ports"></div>
+            </div>
+            <button class="btn btn-outline btn-sm" onclick="openSSH()">Set up SSH</button>
           </div>
-
           <div class="quick-bar">
             <div>
-              <strong style="color:#fff; font-size:0.94rem;">🚀 Quick 0&ndash;Max Port Forwarding (0&ndash;65535)</strong>
-              <div style="font-size:0.82rem; color:var(--muted);">Forward all allowed ports on TCP, UDP, or Both in 1 click (excludes reserved 2244, 7500 &amp; 20000).</div>
+              <strong>Forward all assigned ports</strong>
+              <div class="hint">Ranges above 500 usable ports follow active listeners.</div>
             </div>
             <div class="quick-actions">
-              <button class="btn btn-green btn-sm" onclick="quickZeroMax('both')">Forward 0&ndash;Max (TCP + UDP)</button>
-              <button class="btn btn-outline btn-sm" onclick="quickZeroMax('tcp')">0&ndash;Max TCP Only</button>
-              <button class="btn btn-outline btn-sm" onclick="quickZeroMax('udp')">0&ndash;Max UDP Only</button>
+              <button class="btn btn-outline btn-sm" onclick="quickZeroMax('tcp')">TCP</button>
+              <button class="btn btn-outline btn-sm" onclick="quickZeroMax('udp')">UDP</button>
+              <button class="btn btn-green btn-sm" onclick="quickZeroMax('both')">TCP + UDP</button>
             </div>
           </div>
 
-          <form onsubmit="addRule(event)">
+          <form id="create-port-form" onsubmit="addRule(event)">
+            <div class="quick-actions port-types" role="group" aria-label="Port format">
+              <button type="button" class="btn btn-outline btn-sm" aria-pressed="true" onclick="portMode('single')">Single port</button>
+              <button type="button" class="btn btn-outline btn-sm" aria-pressed="false" onclick="portMode('range')">Port range</button>
+              <button type="button" class="btn btn-outline btn-sm" aria-pressed="false" onclick="portMode('list')">Custom list</button>
+            </div>
             <div class="form-grid">
               <div class="field" id="rule-node-wrap">
                 <label>Target Node</label>
-                <select id="rule-node"></select>
+                <select id="rule-node" onchange="showAssignment()"></select>
               </div>
               <div class="field">
                 <label>Rule Label</label>
@@ -1093,8 +1121,12 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
                 </select>
               </div>
               <div class="field">
-                <label>Public Port / Range / 0-Max</label>
-                <input type="text" id="rule-ports" class="mono-input" placeholder="25565, 30000-30050, or 0-65535" oninput="checkReservedInput(this.value)">
+                <label id="public-label" for="rule-ports">Public port</label>
+                <input required type="number" min="1" max="65535" id="rule-ports" class="mono-input" placeholder="8907" oninput="updatePortPreview()">
+              </div>
+              <div class="field hidden" id="end-field">
+                <label for="rule-end">End port (inclusive)</label>
+                <input type="number" min="1" max="65535" id="rule-end" class="mono-input" placeholder="9987" disabled required oninput="updatePortPreview()">
               </div>
               <div class="field">
                 <label>Local Target IP</label>
@@ -1102,13 +1134,13 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
               </div>
               <div class="field">
                 <label>Local Port (Optional Map)</label>
-                <input type="number" id="rule-lport" class="mono-input" placeholder="Same as Public">
+                <input type="number" min="1" max="65535" id="rule-lport" class="mono-input" placeholder="Same as Public">
               </div>
               <div class="field">
-                <button type="submit" class="btn" style="width:100%;">Forward Port</button>
+                <button id="create-port" type="submit" class="btn" style="width:100%;">Create port</button>
               </div>
             </div>
-            <div id="port-input-warn" class="alert-msg" style="margin-top:12px; margin-bottom:0;"></div>
+            <div id="port-input-warn" aria-live="polite" class="alert-msg" style="margin-top:12px; margin-bottom:0;"></div>
           </form>
         </div>
 
@@ -1258,7 +1290,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
             <div>
               <div class="card-title">🌐 Gateway IPv4 Routing Mode</div>
               <div style="font-size:0.84rem; color:var(--muted); margin-top:3px;">
-                Switch between <strong>Dedicated IPv4</strong> (1 Node gets all 0&ndash;65535 ports) and <strong>Shared IPv4</strong> (assign custom port ranges per Node; also manageable via <code class="mono">sudo vampire admin</code>).
+                Dedicated IPv4 serves one node. To share this IP, assign the primary node a smaller range first, then select Shared IPv4. Switching modes keeps existing limits.
               </div>
             </div>
             <div style="display:flex; gap:8px;">
@@ -1267,7 +1299,8 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
             </div>
           </div>
 
-          <form onsubmit="createNode(event)">
+          <form id="new-node-form" onsubmit="createNode(event)">
+            <div id="new-preview" class="preview" aria-live="polite"></div>
             <div class="form-grid">
               <div class="field">
                 <label>New Node Name</label>
@@ -1275,7 +1308,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
               </div>
               <div class="field">
                 <label>Assigned Ports (TCP &amp; UDP)</label>
-                <input type="text" id="new-node-ports" class="mono-input" placeholder="e.g. 25565, 30000-30100 or 0-65535">
+                <input type="text" id="new-node-ports" class="mono-input" placeholder="8907-9987, 25565" required oninput="preview(this.value, 'new-preview')">
               </div>
               <div class="field">
                 <label>Auto-Forward Open Ports</label>
@@ -1335,6 +1368,37 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     </div>
   </div>
 
+  <dialog class="port-dialog" id="allocation" aria-labelledby="allocation-title">
+    <form onsubmit="saveAssignment(event)">
+      <h2 id="allocation-title"></h2>
+      <div class="field">
+        <label for="allocation-spec">TCP and UDP ports</label>
+        <input id="allocation-spec" class="mono-input" required placeholder="8907-9987, 25565" oninput="preview(this.value,'allocation-preview')">
+      </div>
+      <div class="hint">Enter a single port, an inclusive range such as 8907-9987, or a comma-separated list. Ports outside the new limits will stop forwarding.</div>
+      <div id="allocation-preview" aria-live="polite" class="preview"></div>
+      <div class="quick-actions">
+        <button type="button" class="btn btn-outline" onclick="this.closest('dialog').close()">Cancel</button>
+        <button class="btn">Save assignment</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog class="port-dialog" id="ssh-dialog" aria-labelledby="ssh-title">
+    <form onsubmit="saveSSH(event)">
+      <h2 id="ssh-title">Forward SSH</h2>
+      <p class="hint" id="ssh-assignment"></p>
+      <div class="form-grid">
+        <div class="field"><label for="ssh-public">Public port</label><input id="ssh-public" type="number" required min="1" max="65535" placeholder="8907"></div>
+        <div class="field"><label for="ssh-local">Local SSH port</label><input id="ssh-local" type="number" required min="1" max="65535" value="22"></div>
+      </div>
+      <p class="hint">Use an existing SSH listener on the node. Saving replaces its previous SSH mapping. Other forwarding rules and automatic forwarding still apply.</p>
+      <div class="preview" role="alert" id="ssh-error"></div>
+      <div class="quick-actions">
+        <button class="btn btn-outline" type="button" onclick="this.closest('dialog').close()">Cancel</button>
+        <button class="btn">Save SSH rule</button>
+      </div>
+    </form>
+  </dialog>
   <script>
     let authMode = 'admin';
     let appData = null;
@@ -1374,34 +1438,96 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       document.getElementById('node-login-fields').classList.toggle('hidden', m !== 'node');
     }
 
-    function checkReservedInput(val) {
-      const warn = document.getElementById('port-input-warn');
-      const v = (val || '').trim();
-      if (!v) { warn.className = 'alert-msg'; return; }
-      const parts = v.split(',').map(x => x.trim());
-      for (const p of parts) {
-        if (p === '2244') {
-          warn.textContent = '⚠️ Port 2244 cannot be used — it is in use to run the program!';
-          warn.className = 'alert-msg alert-err';
+    const byId = id => document.getElementById(id);
+    function preview(value, id) {
+      const out = byId(id);
+      out.className = 'preview';
+      out.textContent = '';
+      if (!value.trim()) return;
+      const reserved = new Set(Object.keys(appData.gateway.reserved_ports).map(Number));
+      const parts = value.toLowerCase().split(',').map(v => v.trim());
+      const ranges = [];
+      for (let part of parts) {
+        if (['all','*'].includes(part)) part = '1-65535';
+        const m = part.match(/^([0-9]+)(?:\s*-\s*([0-9]+|max))?$/);
+        const lo = m && Math.max(1, Number(m[1]));
+        const hi = m && (m[2] === 'max' ? 65535 : Number(m[2] || m[1]));
+        if (!m || hi < lo || hi > 65535 || (lo === hi && reserved.has(lo))) {
+          out.classList.add('invalid');
+          out.textContent = 'Use unreserved ports from 1 to 65535, for example 8907-9987.';
           return;
         }
-        if (p === '7500') {
-          warn.textContent = '⚠️ Port 7500 cannot be used — it is reserved for our FRP / Vampire Dashboard!';
-          warn.className = 'alert-msg alert-err';
-          return;
-        }
-        if (p === '20000') {
-          warn.textContent = '⚠️ Port 20000 cannot be used — it is reserved to run the IPv4 Routing Tunnel!';
-          warn.className = 'alert-msg alert-err';
-          return;
-        }
+        ranges.push([lo,hi]);
       }
-      if (v === '0-65535' || v.toLowerCase() === '0-max' || v.toLowerCase() === 'all') {
-        warn.textContent = '✓ 0–Max All-Ports selected: Ports 2244 (Program), 7500 (FRP/Dashboard), and 20000 (IPv4 Tunnel) will be automatically protected.';
-        warn.className = 'alert-msg alert-ok';
-        return;
+      let count = 0, end = 0;
+      for (const [lo,hi] of ranges.sort((a,b) => a[0]-b[0])) {
+        const start = Math.max(lo,end+1);
+        if (start > hi) continue;
+        count += hi-start+1;
+        for (const p of reserved) if (start <= p && p <= hi) count--;
+        end = hi;
       }
-      warn.className = 'alert-msg';
+      out.textContent = count.toLocaleString() + (count === 1 ? ' usable port' : ' usable ports') +
+        (count > 500 ? ' · Only listening ports are forwarded for large ranges.' : '');
+    }
+    let format = 'single';
+    function portMode(next) {
+      if (format === next) return;
+      format = next;
+      const range = format === 'range', list = format === 'list';
+      const start = byId('rule-ports');
+      document.querySelectorAll('.port-types button').forEach((btn,i) =>
+        btn.setAttribute('aria-pressed', String(['single','range','list'][i] === format)));
+      byId('public-label').textContent = list ? 'Ports and ranges' : range ? 'Start port' : 'Public port';
+      start.type = list ? 'text' : 'number';
+      start.placeholder = list ? '8907-9987, 25565' : '8907';
+      byId('end-field').classList.toggle('hidden',!range);
+      byId('rule-end').disabled = !range;
+      byId('rule-lport').disabled = format !== 'single';
+      byId('rule-lport').parentElement.classList.toggle('hidden',format !== 'single');
+      byId('create-port').textContent = range ? 'Create range' : list ? 'Create ports' : 'Create port';
+      updatePortPreview();
+      start.focus();
+    }
+    function portSpec() {
+      const start = byId('rule-ports');
+      if (format === 'list') return start.value.trim();
+      if (!start.value) return '';
+      return format === 'range' ? start.valueAsNumber + '-' + byId('rule-end').valueAsNumber : String(start.valueAsNumber);
+    }
+    function updatePortPreview() {
+      const end = byId('rule-end');
+      end.min = String(byId('rule-ports').valueAsNumber || 1);
+      preview(format === 'range' && !end.value ? '' : portSpec(),'port-input-warn');
+    }
+    function showAssignment() {
+      const node = appData.nodes[byId('rule-node').value];
+      byId('active-ports').textContent = node ? node.name + ' · Allowed ports ' + node.assigned_ports : 'Select a node';
+    }
+    function openSSH() {
+      const node = appData.nodes[byId('rule-node').value];
+      if (!node) return showMsg('Select a node first.',true);
+      const existing = appData.rules.find(r => r.node_id === node.id && r.service === 'ssh');
+      byId('ssh-dialog').dataset.node = node.id;
+      byId('ssh-assignment').textContent = byId('active-ports').textContent;
+      byId('ssh-public').value = existing ? existing.ports : '';
+      byId('ssh-local').value = existing ? existing.local_port : 22;
+      byId('ssh-error').textContent = '';
+      byId('ssh-dialog').showModal();
+    }
+    async function saveSSH(event) {
+      event.preventDefault();
+      const dialog = byId('ssh-dialog');
+      const body = {node_id:dialog.dataset.node, public:Number(byId('ssh-public').value), local:Number(byId('ssh-local').value)};
+      try {
+        await api('/api/ssh',{method:'POST',body:JSON.stringify(body)});
+        dialog.close();
+        showMsg('SSH mapping saved. After sync, test with ssh -p ' + body.public + ' USER@' + appData.gateway.public_ip,false);
+        await refreshDashboard();
+      } catch (err) {
+        byId('ssh-error').className = 'preview invalid';
+        byId('ssh-error').textContent = err.message;
+      }
     }
 
     async function api(path, opts = {}) {
@@ -1419,6 +1545,9 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     }
 
     function showLogin() {
+      appData = null;
+      document.querySelectorAll('dialog[open]').forEach(dialog => dialog.close());
+      switchTab('ports');
       if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
       document.getElementById('app-view').classList.add('hidden');
       document.getElementById('login-view').classList.remove('hidden');
@@ -1460,7 +1589,12 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
         const d = await api('/api/overview');
         appData = d;
         renderAll(d);
-      } catch (e) {}
+      } catch (err) {
+        if (appData) {
+          byId('engine-badge').textContent = 'Sync unavailable · Retrying';
+          byId('engine-badge').className = 'badge badge-red';
+        }
+      }
     }
 
     function renderAll(d) {
@@ -1500,20 +1634,17 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
         const sel = document.getElementById(selId);
         if (!sel) return;
         const prevVal = sel.value;
-        if (sel.options.length !== nodesArr.length) {
-          sel.innerHTML = nodesArr.map(n => `<option value="${esc(n.id)}">${esc(n.name)} (${esc(n.assigned_ports)})</option>`).join('');
-          if (prevVal) sel.value = prevVal;
+        const signature = JSON.stringify(nodesArr.map(n => [n.id,n.name,n.assigned_ports]));
+        if (sel.dataset.signature !== signature) {
+          sel.replaceChildren(...nodesArr.map(n => new Option(n.name + ' (' + n.assigned_ports + ')', n.id)));
+          if (d.nodes[prevVal]) sel.value = prevVal;
+          sel.dataset.signature = signature;
         }
       });
+      showAssignment();
+      byId('new-node-form').classList.toggle('hidden',gw.mode !== 'shared');
       renderTestPagesTable(d);
-
-      if (!isAdmin && nodesArr[0]) {
-        document.getElementById('assigned-summary').textContent = 'Assigned Ports: ' + nodesArr[0].assigned_ports;
-      } else {
-        document.getElementById('assigned-summary').textContent = gw.mode === 'shared'
-          ? 'Shared IPv4: Nodes restricted to assigned port ranges'
-          : 'Dedicated IPv4: Full 0–65535 port access active';
-      }
+      byId('assigned-summary').textContent = 'Rules follow current node assignments.';
 
       // Render Bandwidth Chart
       const hist = tr.history || [];
@@ -1537,12 +1668,12 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       const rTbody = document.getElementById('rules-tbody');
       const rules = d.rules || [];
       if (!rules.length) {
-        rTbody.innerHTML = '<tr><td colspan="7" style="text-align:center;color:var(--muted);">No port rules configured yet. Add a port or click Forward 0–Max above.</td></tr>';
+        rTbody.innerHTML = '<tr><td colspan="7" style="text-align:center;color:var(--muted);">No port rules configured yet. Add a port or forward all assigned ports above.</td></tr>';
       } else {
         rTbody.innerHTML = rules.map(r => {
           const nName = (d.nodes[r.node_id] && d.nodes[r.node_id].name) || r.node_id;
           const pDisp = r.ports === '0-65535' ? '0-65535 (0–Max All Ports)' : r.ports;
-          const lDisp = r.local_ip + ':' + (r.ports.includes('-') ? 'same' : (r.local_port || r.ports));
+          const lDisp = r.local_ip + ':' + (r.mode !== 'single' ? 'same' : (r.local_port || r.ports));
           return `<tr>
             <td><strong>${esc(r.name)}</strong></td>
             <td>${esc(nName)}</td>
@@ -1643,18 +1774,23 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
           node_id: document.getElementById('rule-node').value,
           name: document.getElementById('rule-name').value || 'Custom Port',
           proto: document.getElementById('rule-proto').value,
-          ports: document.getElementById('rule-ports').value,
+          ports: portSpec(),
           local_ip: document.getElementById('rule-lip').value || '127.0.0.1',
-          local_port: document.getElementById('rule-lport').value || null
+          local_port: format === 'single' ? byId('rule-lport').value || null : null
         };
+        byId('create-port').disabled = true;
         const res = await api('/api/rules', { method: 'POST', body: JSON.stringify(body) });
-        document.getElementById('rule-ports').value = '';
+        byId('rule-ports').value = '';
+        byId('rule-end').value = '';
+        byId('rule-end').min = '1';
         document.getElementById('rule-lport').value = '';
         document.getElementById('port-input-warn').className = 'alert-msg';
         showMsg(res.message || 'Port forwarding rule added!', false);
         await refreshDashboard();
       } catch (err) {
         showMsg(err.message, true);
+      } finally {
+        byId('create-port').disabled = false;
       }
     }
 
@@ -1662,7 +1798,8 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       try {
         const nodeId = document.getElementById('rule-node').value || (appData && Object.keys(appData.nodes)[0]);
         const node = appData && appData.nodes[nodeId];
-        const portsSpec = (appData && appData.gateway.mode === 'shared' && node) ? node.assigned_ports : '0-65535';
+        const portsSpec = node.assigned_ports;
+        if (!confirm('Forward ' + portsSpec + ' on ' + node.name + ' (' + proto.toUpperCase() + ')?')) return;
         const res = await api('/api/rules', {
           method: 'POST',
           body: JSON.stringify({
@@ -1713,19 +1850,34 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
         await api('/api/nodes', { method: 'POST', body: JSON.stringify(body) });
         document.getElementById('new-node-name').value = '';
         document.getElementById('new-node-ports').value = '';
+        byId('new-preview').textContent = '';
         showMsg('Node created & ports assigned! Copy its 1-line install command below.', false);
         await refreshDashboard();
       } catch (err) { showMsg(err.message, true); }
     }
 
-    async function promptAssignPorts(nodeId, currentPorts) {
-      const next = prompt('Enter assigned TCP/UDP ports or ranges for ' + nodeId + ' (do NOT use 2244, 7500, or 20000):', currentPorts);
-      if (next === null) return;
+    function promptAssignPorts(nodeId, currentPorts) {
+      const dialog = byId('allocation');
+      dialog.dataset.node = nodeId;
+      byId('allocation-title').textContent = 'Assign ports · ' + appData.nodes[nodeId].name;
+      byId('allocation-spec').value = currentPorts;
+      preview(currentPorts,'allocation-preview');
+      dialog.showModal();
+      byId('allocation-spec').select();
+    }
+    async function saveAssignment(event) {
+      event.preventDefault();
+      const dialog = byId('allocation');
+      const body = {node_id:dialog.dataset.node, assigned_ports:byId('allocation-spec').value};
       try {
-        await api('/api/nodes/assign', { method: 'POST', body: JSON.stringify({ node_id: nodeId, assigned_ports: next }) });
-        showMsg('Updated assigned ports for ' + nodeId, false);
+        const result = await api('/api/nodes/assign',{method:'POST',body:JSON.stringify(body)});
+        dialog.close();
+        showMsg('Assigned ' + result.assigned_ports + ' to ' + body.node_id,false);
         await refreshDashboard();
-      } catch (err) { showMsg(err.message, true); }
+      } catch (err) {
+        byId('allocation-preview').className = 'preview invalid';
+        byId('allocation-preview').textContent = err.message;
+      }
     }
 
     async function toggleNodeAuto(nodeId, autoVal) {
@@ -1898,6 +2050,70 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
 # ==============================================================================
 # CORE BUSINESS LOGIC OPERATIONS (SHARED BY WEB API & ADMIN CLI)
 # ==============================================================================
+def validate_assignment(node, ranges):
+    allowed, _, _ = parse_port_ranges(node.get("assigned_ports", ""), False)
+    for start, end in ranges:
+        if not 1 <= start <= end <= 65535:
+            raise ValueError("Public ports must be between 1 and 65535.")
+        cursor = start
+        for low, high in allowed:
+            if high < cursor:
+                continue
+            while cursor <= end and cursor in RESERVED_PORTS:
+                cursor += 1
+            if cursor < low or cursor > end:
+                break
+            cursor = high + 1
+        while cursor <= end and cursor in RESERVED_PORTS:
+            cursor += 1
+        if cursor <= end:
+            raise ValueError(f"Port {cursor} is outside {node['name']}'s assignment ({node['assigned_ports']}).")
+
+
+def set_mode(state, mode):
+    if mode not in ("shared", "dedicated"):
+        raise ValueError("Choose shared or dedicated.")
+    if mode == "dedicated" and len(state["nodes"]) > 1:
+        raise ValueError("Dedicated mode requires a single node. Remove extra nodes first.")
+    # Keep existing limits across mode switches, including custom dedicated ranges.
+    state["gateway"]["mode"] = mode
+
+
+def op_ssh(state, nid, public, local):
+    if nid not in state["nodes"]:
+        raise ValueError("Unknown node.")
+    for port in (public, local):
+        if type(port) is not int or not 1 <= port <= 65535 or port in RESERVED_PORTS:
+            raise ValueError("Choose an unreserved SSH port from 1 to 65535.")
+    node = state["nodes"][nid]
+    validate_assignment(node, [(public, public)])
+    if public in node.get("test_pages", []):
+        raise ValueError("Stop the test page on this port first.")
+    for rule in state["rules"]:
+        if rule["node_id"] != nid or rule.get("service") == "ssh" or not rule.get("enabled", True):
+            continue
+        if rule["proto"] != "udp" and rule["ports"] == str(public):
+            raise ValueError("An explicit TCP rule already uses this port. Choose another port or remove it.")
+    existing = next((p for p in build_desired_proxies_for_node(state, node)
+                     if p["type"] == "tcp" and p["remotePort"] == public), None)
+    with TRAFFIC_LOCK:
+        online = PROXY_TRAFFIC.get(f"{nid}:{public}:tcp", {}).get("status") == "online"
+    if existing is None or not online:
+        with socket.socket() as probe:
+            try:
+                probe.bind(("0.0.0.0", public))
+            except OSError as err:
+                raise ValueError(f"Gateway TCP port {public} is unavailable.") from err
+    if public != local and any(p["proto"] == "tcp" and p["port"] == public for p in node.get("listening_ports", [])):
+        raise ValueError("Another node service listens on that port. Choose another public port.")
+    state["rules"] = [r for r in state["rules"] if not (r["node_id"] == nid and r.get("service") == "ssh")]
+    rule, _ = op_add_rule(state, nid, "SSH", "tcp", str(public), local_port=local)
+    rule["service"] = "ssh"
+    # A single SSH mapping takes precedence over catch-all and range rules.
+    state["rules"].insert(0, state["rules"].pop())
+    return rule
+
+
 def op_add_rule(state, node_id, name, proto, ports_spec, local_ip="127.0.0.1", local_port=None):
     if node_id not in state["nodes"]:
         raise ValueError(f"Node '{node_id}' does not exist.")
@@ -1907,25 +2123,24 @@ def op_add_rule(state, node_id, name, proto, ports_spec, local_ip="127.0.0.1", l
 
     ranges, skipped, is_all = parse_port_ranges(ports_spec, reject_explicit_reserved=True)
 
-    # Check against node's assigned_ports in Shared IPv4 mode
     node = state["nodes"][node_id]
-    if state["gateway"].get("mode") == "shared":
-        allowed_ranges, _, _ = parse_port_ranges(node.get("assigned_ports", ""), reject_explicit_reserved=False)
-        for s, e in ranges:
-            for test_p in (s, e):
-                if test_p not in RESERVED_PORTS and not port_in_ranges(test_p, allowed_ranges):
-                    raise ValueError(
-                        f"Port {test_p} is outside Node '{node['name']}' assigned ports ({node.get('assigned_ports')}) on this Shared IPv4 Gateway."
-                    )
+    validate_assignment(node, ranges)
 
     norm_ports = "0-65535" if is_all else ",".join(f"{s}-{e}" if s != e else f"{s}" for s, e in ranges)
     mode = "all" if is_all else ("single" if len(ranges) == 1 and ranges[0][0] == ranges[0][1] else "range")
+    if mode != "single" and local_port:
+        raise ValueError("Only single ports can map to a different local port.")
     lport_int = None
     if mode == "single":
         lport_int = int(local_port) if local_port else ranges[0][0]
         if lport_int < 1 or lport_int > 65535:
             raise ValueError("Local port must be between 1 and 65535.")
 
+    if mode == "single" and proto != "udp" and any(
+        r["node_id"] == node_id and r.get("service") == "ssh" and r["ports"] == norm_ports
+        for r in state["rules"]
+    ):
+        raise ValueError("This TCP port has an SSH mapping. Edit it using Set up SSH.")
     rule = {
         "id": "rule-" + secrets.token_hex(5),
         "node_id": node_id,
@@ -1938,11 +2153,29 @@ def op_add_rule(state, node_id, name, proto, ports_spec, local_ip="127.0.0.1", l
         "enabled": True,
         "created_at": time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime()),
     }
+    fields = ("node_id", "proto", "ports", "local_ip", "local_port")
+    for previous in state["rules"]:
+        if previous.get("enabled", True) and all(previous.get(k) == rule[k] for k in fields):
+            raise ValueError("This forwarding rule is already active.")
     state["rules"].append(rule)
     msg = f"Forwarded {norm_ports} ({proto.upper()}) on {node['name']}."
+    if count_ports_in_ranges(ranges) > MAX_DIRECT_EXPAND:
+        msg += " Large ranges forward listening ports as services start."
     if skipped:
         msg += f" (Protected reserved ports {', '.join(map(str, skipped))} automatically skipped.)"
     return rule, msg
+
+
+def checked_assignment(state, node_id, spec):
+    ranges, _, is_all = parse_port_ranges(spec)
+    for other_id, other in state["nodes"].items():
+        if other_id == node_id:
+            continue
+        other_ranges, _, _ = parse_port_ranges(other["assigned_ports"], False)
+        overlap = ranges_overlap(ranges, other_ranges)
+        if overlap:
+            raise ValueError(f"Port {overlap[0]} belongs to {other['name']} ({other_id}). Narrow that assignment first.")
+    return "0-65535" if is_all else ",".join(f"{lo}-{hi}" if lo != hi else str(lo) for lo, hi in ranges)
 
 
 def op_create_node(state, name, assigned_ports, auto_forward=True):
@@ -1950,28 +2183,10 @@ def op_create_node(state, name, assigned_ports, auto_forward=True):
     slug = re.sub(r"[^a-z0-9]+", "-", clean_name.lower()).strip("-") or "node"
     node_id = f"{slug}-{secrets.token_hex(2)}"
 
-    if not assigned_ports or not str(assigned_ports).strip():
-        if state["gateway"].get("mode") == "dedicated":
-            assigned_ports = "0-65535"
-        else:
-            raise ValueError("Assigned ports are required in Shared IPv4 mode (e.g. 25565,30000-30050).")
+    if state["gateway"]["mode"] == "dedicated" and state["nodes"]:
+        raise ValueError("Switch to Shared IPv4 and limit the primary assignment before adding nodes.")
 
-    new_ranges, _, is_all = parse_port_ranges(assigned_ports, reject_explicit_reserved=True)
-
-    if state["gateway"].get("mode") == "shared":
-        for other_id, other in state["nodes"].items():
-            try:
-                o_ranges, _, _ = parse_port_ranges(other.get("assigned_ports", ""), reject_explicit_reserved=False)
-            except ValueError:
-                continue
-            overlap = ranges_overlap(new_ranges, o_ranges)
-            if overlap:
-                sample = ", ".join(map(str, overlap[:4]))
-                raise ValueError(
-                    f"Port conflict on Shared IPv4! Port(s) {sample} already assigned to node '{other['name']}' ({other_id})."
-                )
-
-    norm_spec = "0-65535" if is_all else ",".join(f"{s}-{e}" if s != e else f"{s}" for s, e in new_ranges)
+    norm_spec = checked_assignment(state, node_id, assigned_ports)
     node = {
         "id": node_id,
         "name": clean_name,
@@ -1992,25 +2207,11 @@ def op_create_node(state, name, assigned_ports, auto_forward=True):
 def op_assign_node_ports(state, node_id, assigned_ports):
     if node_id not in state["nodes"]:
         raise ValueError(f"Node '{node_id}' not found.")
-    new_ranges, _, is_all = parse_port_ranges(assigned_ports, reject_explicit_reserved=True)
-
-    if state["gateway"].get("mode") == "shared":
-        for other_id, other in state["nodes"].items():
-            if other_id == node_id:
-                continue
-            try:
-                o_ranges, _, _ = parse_port_ranges(other.get("assigned_ports", ""), reject_explicit_reserved=False)
-            except ValueError:
-                continue
-            overlap = ranges_overlap(new_ranges, o_ranges)
-            if overlap:
-                sample = ", ".join(map(str, overlap[:4]))
-                raise ValueError(
-                    f"Port conflict on Shared IPv4! Port(s) {sample} already assigned to node '{other['name']}' ({other_id})."
-                )
-
-    norm_spec = "0-65535" if is_all else ",".join(f"{s}-{e}" if s != e else f"{s}" for s, e in new_ranges)
-    state["nodes"][node_id]["assigned_ports"] = norm_spec
+    norm_spec = checked_assignment(state, node_id, assigned_ports)
+    node = state["nodes"][node_id]
+    node["assigned_ports"] = norm_spec
+    allowed, _, _ = parse_port_ranges(norm_spec)
+    node["test_pages"] = [p for p in node.get("test_pages", []) if port_in_ranges(int(p), allowed)]
     return norm_spec
 
 
@@ -2022,13 +2223,7 @@ def op_add_test_pages(state, node_id, ports_spec):
     if is_all or count_ports_in_ranges(ranges) > 25:
         raise ValueError("Please specify up to 25 ports at a time for live Test Pages (e.g. 3000, 5000, 30000-30010).")
 
-    if state["gateway"].get("mode") == "shared":
-        allowed_ranges, _, _ = parse_port_ranges(node.get("assigned_ports", ""), reject_explicit_reserved=False)
-        for s, e in ranges:
-            for p in range(s, e + 1):
-                if p not in RESERVED_PORTS and not port_in_ranges(p, allowed_ranges):
-                    raise ValueError(f"Port {p} is outside Node '{node['name']}' assigned ports ({node.get('assigned_ports')}).")
-
+    validate_assignment(node, ranges)
     cur = set(int(x) for x in (node.get("test_pages") or []) if str(x).isdigit())
     added = []
     for s, e in ranges:
@@ -2138,24 +2333,27 @@ def check_ports_live(state, node_id, ports_spec=""):
     with TRAFFIC_LOCK:
         px_snap = dict(PROXY_TRAFFIC)
 
-    targets = {}  # port -> (proto, local_port)
+    targets = {}
+    selected = None
     if ports_spec and str(ports_spec).strip():
-        ranges, _, is_all = parse_port_ranges(ports_spec, reject_explicit_reserved=True)
+        ranges, _, is_all = parse_port_ranges(ports_spec)
         if is_all or count_ports_in_ranges(ranges) > 60:
-            raise ValueError("Enter up to 60 specific ports at once to probe, or leave blank to check all active forwarded ports.")
-        for s, e in ranges:
-            for p in range(s, e + 1):
-                if p not in INTERNAL_SKIP_PORTS:
-                    targets[p] = ("both", p)
-    else:
-        for px in build_desired_proxies_for_node(state, node):
-            rp = int(px["remotePort"])
-            lp = int(px.get("localPort") or rp)
-            pr = px["type"]
-            if rp in targets and targets[rp][0] != pr:
-                targets[rp] = ("both", lp)
-            else:
-                targets[rp] = (pr, lp)
+            raise ValueError("Choose up to 60 ports, or leave blank to check the first 60 active ports.")
+        validate_assignment(node, ranges)
+        selected = {p for lo, hi in ranges for p in range(lo, hi + 1) if p not in INTERNAL_SKIP_PORTS}
+
+    for px in build_desired_proxies_for_node(state, node):
+        rp, pr = px["remotePort"], px["type"]
+        if selected is not None and rp not in selected:
+            continue
+        lp = px["localPort"]
+        if rp in targets:
+            # The combined check probes TCP first. Keep its mapped SSH destination.
+            targets[rp] = ("both", lp if pr == "tcp" else targets[rp][1])
+        else:
+            targets[rp] = (pr, lp)
+    for p in selected or ():
+        targets.setdefault(p, ("both", p))
 
     port_list = sorted(targets.keys())[:60]
     if not port_list:
@@ -2363,16 +2561,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
                         "reject": True,
                         "reject_reason": f"Port {rport} is reserved ({RESERVED_PORTS[rport]})",
                     })
-                if state["gateway"].get("mode") == "shared":
-                    try:
-                        allowed, _, _ = parse_port_ranges(node.get("assigned_ports", ""), reject_explicit_reserved=False)
-                    except ValueError:
-                        allowed = []
-                    if not port_in_ranges(rport, allowed):
-                        return self._send_json({
-                            "reject": True,
-                            "reject_reason": f"Port {rport} is not assigned to node '{node['name']}' on this Shared IPv4 Gateway",
-                        })
+                try:
+                    validate_assignment(node, [(rport, rport)])
+                except ValueError as err:
+                    return self._send_json({"reject": True, "reject_reason": str(err)})
                 return self._send_json({"reject": False, "unchange": True})
 
             return self._send_json({"reject": False, "unchange": True})
@@ -2463,6 +2655,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
         try:
             with STATE_LOCK:
                 state = load_state()
+
+                if path == "/api/ssh":
+                    nid = body.get("node_id") if role == "admin" else scoped_node
+                    rule = op_ssh(state, nid, body.get("public"), body.get("local"))
+                    save_state(state)
+                    return self._send_json({"ok": True, "rule": rule})
 
                 if path == "/api/rules":
                     target_node = body.get("node_id") if role == "admin" else scoped_node
@@ -2557,11 +2755,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
                 if path == "/api/gateway/mode":
                     new_mode = body.get("mode")
-                    if new_mode not in ("dedicated", "shared"):
-                        raise ValueError("Mode must be 'dedicated' or 'shared'.")
-                    state["gateway"]["mode"] = new_mode
-                    if new_mode == "dedicated" and "primary" in state["nodes"]:
-                        state["nodes"]["primary"]["assigned_ports"] = "0-65535"
+                    set_mode(state, new_mode)
                     save_state(state)
                     return self._send_json({"ok": True, "mode": new_mode})
 
@@ -2650,7 +2844,7 @@ def run_cli(args):
         salt, phash = hash_password(admin_pass)
         gw = state["gateway"]
         gw["public_ip"] = pub_ip
-        gw["mode"] = mode
+        set_mode(state, mode)
         gw["bind_port"] = 20000
         gw["dashboard_port"] = 7500
         gw["success_port"] = 8080
@@ -2662,14 +2856,14 @@ def run_cli(args):
             state["nodes"]["primary"] = default_state()["nodes"]["primary"]
 
         if mode == "dedicated":
-            state["nodes"]["primary"]["assigned_ports"] = "0-65535"
+            state["nodes"]["primary"].setdefault("assigned_ports", "0-65535")
             state["nodes"]["primary"]["auto_forward"] = True
         else:
             if first_ports.strip():
                 norm = op_assign_node_ports(state, "primary", first_ports)
                 state["nodes"]["primary"]["assigned_ports"] = norm
             elif state["nodes"]["primary"]["assigned_ports"] == "0-65535":
-                state["nodes"]["primary"]["assigned_ports"] = "8080,25565"
+                op_assign_node_ports(state, "primary", "8080,25565")
             state["nodes"]["primary"]["auto_forward"] = True
 
         ensure_internal_key()
@@ -2753,9 +2947,12 @@ def run_cli(args):
         mode = args[1].lower()
         try:
             internal_api_call("POST", "/api/gateway/mode", {"mode": mode})
-        except Exception:
+        except urllib.error.HTTPError as he:
+            print(json.loads(he.read())["error"], file=sys.stderr)
+            return 1
+        except urllib.error.URLError:
             state = load_state()
-            state["gateway"]["mode"] = mode
+            set_mode(state, mode)
             save_state(state)
         print(f"[OK] Gateway IPv4 mode set to: {mode.upper()} IPv4")
         return 0
@@ -2824,7 +3021,10 @@ def run_server():
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1] == "cli":
-        sys.exit(run_cli(sys.argv[2:]))
+        try:
+            sys.exit(run_cli(sys.argv[2:]))
+        except ValueError as err:
+            sys.exit(str(err))
     run_server()
 VAMPIRE_DASH_PY_EOF
   chmod +x "$VAMPIRE_DIR/dashboard/vampire_dashboard.py"
@@ -3163,9 +3363,58 @@ def sync_once(apply_reload=True, start_listeners=False):
     return data
 
 
+def setup_ssh(args):
+    if len(args) > 2:
+        raise ValueError("Usage: sudo vampire setup ssh [public-port] [local-port]")
+    env = load_env(NODE_ENV_FILE)
+    gateway = env.get("GATEWAY_IP")
+    if not gateway or not env.get("TOKEN"):
+        raise ValueError("Run SSH setup on an installed Vampire node.")
+    base = "http://{}:{}".format(gateway, env.get("DASHBOARD_PORT", "7500"))
+    headers = {"X-Vampire-Token": env["TOKEN"], "Content-Type": "application/json"}
+    with urllib.request.urlopen(urllib.request.Request(base + "/api/overview", headers=headers), timeout=6) as res:
+        info = json.load(res)
+    node = next(iter(info["nodes"].values()))
+    print(f"{node['name']} • {info['gateway']['mode']} IPv4 • Allowed ports {node['assigned_ports']}")
+    raw = args[0] if args else input("Public SSH port from this assignment: ").strip()
+    target = args[1] if len(args) > 1 else "22"
+    if not args:
+        target = input("Existing local SSH port [22]: ").strip() or "22"
+    for value in (raw, target):
+        if not re.fullmatch(r"[0-9]{1,5}", value) or not 1 <= int(value) <= 65535 or int(value) in SKIP_PORTS:
+            raise ValueError("Choose a non-reserved port between 1 and 65535.")
+    public, local = int(raw), int(target)
+    try:
+        with socket.create_connection(("127.0.0.1", local), timeout=4) as conn:
+            with conn.makefile("rb") as stream:
+                banner = stream.read(4)
+            if banner != b"SSH-":
+                raise ValueError("The local service did not return an SSH banner.")
+    except OSError as err:
+        raise ValueError(f"No SSH response on 127.0.0.1:{local}. Check sshd or specify its local port.") from err
+    req = urllib.request.Request(base + "/api/ssh", headers=headers,
+                                 data=json.dumps({"public": public, "local": local}).encode())
+    with urllib.request.urlopen(req, timeout=8) as res:
+        if not json.load(res).get("ok"):
+            raise ValueError("Gateway did not confirm the SSH rule.")
+    print(f"Saved TCP {public} → 127.0.0.1:{local}. Allow a node sync cycle, then test in a second terminal.")
+    print(f"ssh -p {public} USER@{gateway}")
+
+
 def main():
     signal.signal(signal.SIGTERM, lambda *_: os._exit(0))
     signal.signal(signal.SIGINT, lambda *_: os._exit(0))
+
+    if sys.argv[1:2] == ["--ssh"]:
+        try:
+            return setup_ssh(sys.argv[2:])
+        except urllib.error.HTTPError as err:
+            try:
+                sys.exit(json.loads(err.read()).get("error", str(err)))
+            except ValueError:
+                sys.exit(str(err))
+        except (OSError, ValueError, EOFError) as err:
+            sys.exit(str(err))
 
     if "--once" in sys.argv:
         try:
@@ -3661,6 +3910,7 @@ gateway_admin_cli() {
     python3 "$VAMPIRE_DIR/dashboard/vampire_dashboard.py" cli summary
     echo ""
     echo -e "  ${BOLD}[1]${NC} Refresh IPv4 Sharing Status, Nodes & Live Traffic"
+    echo -e "  ${CYAN}Example: 8907-9987,25565 · Limit primary before sharing. Ranges over 500 follow listeners.${NC}"
     echo -e "  ${BOLD}[2]${NC} Create New Node & Assign Ports (Generates 1-Command Installer)"
     echo -e "  ${BOLD}[3]${NC} Assign / Update Allowed Ports for an Existing Node"
     echo -e "  ${BOLD}[4]${NC} Add TCP/UDP Port Forward Rule (Single, Range, or 0-65535 Max)"
@@ -3680,14 +3930,14 @@ gateway_admin_cli() {
       2)
         local nname="" nports=""
         tty_read "  Enter new Node Name (e.g. Client-MC-1): " nname
-        tty_read "  Enter Ports/Ranges to assign (e.g. 25565,30000-30050 — NOT 2244, 7500 or 20000): " nports
+        tty_read "  Enter Ports/Ranges to assign (e.g. 8907-9987,25565 — NOT 2244, 7500 or 20000): " nports
         python3 "$VAMPIRE_DIR/dashboard/vampire_dashboard.py" cli create-node "${nname:-Node}" "$nports" || true
         tty_read "  Press Enter to continue..." _pause
         ;;
       3)
         local nid="" nports=""
         tty_read "  Enter Node ID (from table above, e.g. primary): " nid
-        tty_read "  Enter New Assigned Ports/Ranges (e.g. 25565,30000-30100 or 0-65535): " nports
+        tty_read "  Enter New Assigned Ports/Ranges (e.g. 8907-9987 or 8907-9987,25565): " nports
         python3 "$VAMPIRE_DIR/dashboard/vampire_dashboard.py" cli assign-ports "$nid" "$nports" || true
         tty_read "  Press Enter to continue..." _pause
         ;;
@@ -3695,7 +3945,7 @@ gateway_admin_cli() {
         local nid="" rports="" rproto=""
         tty_read "  Enter Target Node ID [default: primary]: " nid
         nid="${nid:-primary}"
-        tty_read "  Enter Port / Range / 0-65535 (do NOT use 2244, 7500 or 20000): " rports
+        tty_read "  Enter Port / Range (8907-9987) / 0-65535 (do NOT use 2244, 7500 or 20000): " rports
         tty_read "  Enter Protocol [tcp / udp / both | default: both]: " rproto
         python3 "$VAMPIRE_DIR/dashboard/vampire_dashboard.py" cli add-rule "$nid" "$rports" "${rproto:-both}" || true
         tty_read "  Press Enter to continue..." _pause
@@ -3848,7 +4098,7 @@ SVCEOF
     echo -e "  Assigned Ports:      ${YELLOW}${BOLD}$assigned_ports${NC}"
     echo -e "  Port Dashboard:      ${CYAN}${BOLD}http://$server_ip:$DASHBOARD_PORT${NC}  (Manage TCP/UDP, 0-Max & Watch Traffic)"
     echo -e "  Success Page (:8080):${CYAN}${BOLD}http://$server_ip:$SUCCESS_PORT${NC}  (Ports 80/443 left free for your apps!)"
-    echo -e "  SSH on Port 24:      ${CYAN}sudo vampire setup ssh${NC}"
+    echo -e "  SSH forwarding:      ${CYAN}sudo vampire setup ssh${NC}"
     echo ""
     print_reserved_warning
     echo -e "${CYAN}================================================================================${NC}\n"
@@ -3858,93 +4108,14 @@ SVCEOF
 }
 
 # ==============================================================================
-# SSH SETUP (PORT 24, ROOT LOGIN, AUTH PASSWORD)
-# ==============================================================================
+# SSH SETUP
 setup_ssh() {
-  banner
-  echo -e "${BOLD}${GREEN}=== SETTING UP SSH ON PORT 24 ===${NC}"
-  echo -e "${YELLOW}  Configuring SSH daemon: Port 24, PermitRootLogin=yes, PasswordAuthentication=yes${NC}\n"
-
-  if ! command -v sshd >/dev/null 2>&1; then
-    log_step "Installing OpenSSH server..."
-    if command -v apt-get >/dev/null 2>&1; then
-      DEBIAN_FRONTEND=noninteractive apt-get update -qq >/dev/null 2>&1 || true
-      DEBIAN_FRONTEND=noninteractive apt-get install -y -qq openssh-server >/dev/null 2>&1 || true
-    elif command -v yum >/dev/null 2>&1; then
-      yum install -y -q openssh-server >/dev/null 2>&1 || true
-    elif command -v apk >/dev/null 2>&1; then
-      apk add --quiet openssh >/dev/null 2>&1 || true
-    fi
+  check_root
+  if [ ! -f "$VAMPIRE_DIR/node.env" ]; then
+    log_error "Run SSH setup on a Vampire node. Gateway admins can also use Set up SSH in the dashboard."
+    return 1
   fi
-
-  mkdir -p /etc/ssh /etc/ssh/sshd_config.d
-  cat > /etc/ssh/sshd_config.d/99-vampire-ssh.conf << 'EOF'
-Port 24
-PermitRootLogin yes
-PasswordAuthentication yes
-PubkeyAuthentication yes
-KbdInteractiveAuthentication yes
-EOF
-
-  if [ -f /etc/ssh/sshd_config ]; then
-    grep -q -E "^Port 24" /etc/ssh/sshd_config || echo "Port 24" >> /etc/ssh/sshd_config
-    if grep -q -E "^#?PermitRootLogin" /etc/ssh/sshd_config; then
-      sed -i -E 's/^#?PermitRootLogin.*/PermitRootLogin yes/' /etc/ssh/sshd_config
-    else
-      echo "PermitRootLogin yes" >> /etc/ssh/sshd_config
-    fi
-    if grep -q -E "^#?PasswordAuthentication" /etc/ssh/sshd_config; then
-      sed -i -E 's/^#?PasswordAuthentication.*/PasswordAuthentication yes/' /etc/ssh/sshd_config
-    else
-      echo "PasswordAuthentication yes" >> /etc/ssh/sshd_config
-    fi
-  fi
-
-  if [ -f /lib/systemd/system/ssh.socket ] || [ -f /etc/systemd/system/ssh.socket ]; then
-    mkdir -p /etc/systemd/system/ssh.socket.d/
-    cat > /etc/systemd/system/ssh.socket.d/listen.conf << 'EOF'
-[Socket]
-ListenStream=
-ListenStream=24
-ListenStream=22
-EOF
-    systemctl daemon-reload >/dev/null 2>&1 || true
-    systemctl restart ssh.socket >/dev/null 2>&1 || true
-  fi
-
-  local ROOT_PASS="${1:-}"
-  echo ""
-  echo -e "${CYAN}--- Root Password Setup (Auth Password) ---${NC}"
-  if [ -z "$ROOT_PASS" ]; then
-    echo -e "Enter a password for the root user (or press Enter to auto-generate a secure password):"
-    tty_read "  Password: " ROOT_PASS true
-  fi
-
-  if [ -z "$ROOT_PASS" ]; then
-    ROOT_PASS="Vampire@$(openssl rand -hex 3)!"
-    echo "root:$ROOT_PASS" | chpasswd
-    echo -e "  Generated root password: ${YELLOW}${BOLD}$ROOT_PASS${NC}"
-  else
-    echo "root:$ROOT_PASS" | chpasswd
-    log_info "Root password updated successfully."
-  fi
-
-  systemctl restart ssh >/dev/null 2>&1 || systemctl restart sshd >/dev/null 2>&1 || service ssh restart >/dev/null 2>&1 || true
-  command -v ufw >/dev/null 2>&1 && ufw allow 24/tcp >/dev/null 2>&1 || true
-  command -v iptables >/dev/null 2>&1 && iptables -I INPUT -p tcp --dport 24 -j ACCEPT >/dev/null 2>&1 || true
-
-  if [ -f "$VAMPIRE_DIR/node.env" ]; then
-    add_port 24 tcp || true
-  fi
-
-  local pub_ip=""
-  [ -f "$VAMPIRE_DIR/node.env" ] && pub_ip=$(grep '^GATEWAY_IP=' "$VAMPIRE_DIR/node.env" | head -1 | cut -d'=' -f2 | tr -d '"')
-  [ -z "$pub_ip" ] && [ -f "$VAMPIRE_DIR/gateway.env" ] && pub_ip=$(grep '^PUBLIC_IP=' "$VAMPIRE_DIR/gateway.env" | head -1 | cut -d'=' -f2 | tr -d '"')
-  [ -z "$pub_ip" ] && pub_ip=$(detect_public_ip)
-
-  echo ""
-  echo -e "${GREEN}${BOLD}[OK] SSH SETUP COMPLETE ON PORT 24!${NC}"
-  echo -e "  Connect via: ${GREEN}${BOLD}ssh root@${pub_ip} -p 24${NC}\n"
+  python3 "$VAMPIRE_DIR/vampire_node_agent.py" --ssh "$@"
 }
 
 # ==============================================================================
@@ -4051,7 +4222,7 @@ code{background:rgba(168,85,247,0.18);color:#c084fc;padding:3px 8px;border-radiu
 &bull; Port Dashboard (TCP/UDP &amp; 0-Max): <code>http://${gw_ip}:7500</code><br>
 &bull; Gateway Admin Terminal: <code>sudo vampire admin</code><br>
 &bull; Forward 0-Max All Ports: <code>sudo vampire add 0-65535 both</code><br>
-&bull; Setup SSH on Port 24: <code>sudo vampire setup ssh</code>
+&bull; Setup SSH forwarding: <code>sudo vampire setup ssh</code>
 </div>
 <div class="warn">
 <strong>⚠️ Reserved System Ports — Do NOT Use:</strong><br>
@@ -4315,7 +4486,7 @@ case "$CMD" in
     echo -e "    ${CYAN}sudo vampire add 0-65535 [tcp|udp|both]${NC}      Forward 0-Max ALL ports (excludes 2244, 7500 & 20000)"
     echo -e "    ${CYAN}sudo vampire add <port|range> [tcp|udp|both]${NC} Forward custom TCP/UDP port or range"
     echo -e "    ${CYAN}sudo vampire remove <port|all>${NC}               Remove a port forward rule"
-    echo -e "    ${CYAN}sudo vampire setup ssh${NC}                       Setup SSH on port 24 (root + password auth)"
+    echo -e "    ${CYAN}sudo vampire setup ssh${NC}                       Forward SSH [public-port] [local-port, default 22]"
     echo ""
     echo -e "  ${BOLD}24/7 & Monitoring:${NC}"
     echo -e "    ${CYAN}sudo vampire 247${NC}                             Auto-config 24/7 uptime & SSH disconnect shield"

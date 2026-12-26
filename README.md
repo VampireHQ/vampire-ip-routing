@@ -19,7 +19,7 @@ Route and port forward traffic across your servers with persistent high-performa
 ```
                         [ Internet / Public Users ]
                                     │
-         (Traffic: TCP & UDP Ports, 0–65535 Max, SSH :24, Success :8080)
+         (Traffic: TCP & UDP Ports, 0–65535 Max, SSH :8907, Success :8080)
                                     ▼
                  ┌──────────────────────────────────────┐
                  │            Gateway Server            │
@@ -120,19 +120,48 @@ All CLI port rules sync automatically with the Vampire Dashboard (`:7500`) with 
 
 ---
 
-## 🔑 SSH Setup on Port 24
+## Create ports in the dashboard
 
-To access your Node server via SSH on port 24 with root login and password authentication:
+Open **Port forwarding** and select the target node and protocol. Choose **Single port** to forward one public port to an optional different local port. Choose **Port range** and enter 8907 and 9987 to include both endpoints. Use **Custom list** for multiple entries such as 8907-9987,25565. Submit the form to save the forwarding rule.
 
-```bash
-sudo vampire setup ssh
-```
-- Configures SSH on **Port 24** (`PermitRootLogin yes`, `PasswordAuthentication yes`).
-- Prompts to set or auto-generate the root password.
-- Automatically forwards port `24` through the Gateway tunnel:
-  ```bash
-  ssh root@<GATEWAY_IP> -p 24
-  ```
+A forwarding rule routes traffic to a running service. It does not start that service or open a firewall. Administrators can change the allowed ports under **IPv4 Sharing & Node Allocation → Assign Ports**.
+
+## Custom ranges and SSH
+
+For a new installation, use this copy of `vampire.sh` on the gateway and the node. The hosted installer will only contain these changes once published.
+
+On an existing installation, back up /etc/vampire first. Run the following from the extracted project directory on each applicable Linux server. This preserves the existing state and credentials.
+
+~~~bash
+sudo install -m 755 vampire.sh /usr/local/bin/vampire
+# Gateway only
+sudo install -m 755 dashboard/vampire_dashboard.py /etc/vampire/dashboard/vampire_dashboard.py
+sudo systemctl restart vampire-dashboard
+# Node only
+sudo install -m 755 dashboard/vampire_node_agent.py /etc/vampire/vampire_node_agent.py
+sudo systemctl restart vampire-agent
+~~~
+
+Use Assign Ports under Registered Nodes or run the commands below on the gateway. Narrowing an assignment stops forwarding outside the new range after sync. Keep an independent management connection open. Switching modes preserves allocations.
+
+~~~bash
+sudo vampire admin assign primary 8907-9987
+# Optional, to share the address with another node
+sudo vampire admin mode shared
+sudo vampire admin create Second 9988-10999
+~~~
+
+Assignments are inclusive. Comma-separated lists work too. A large rule above 500 usable ports forwards active listeners as they appear. Auto-forwarding follows listening services within the assignment. Ports 2244, 7500, 17400, 17500 and 20000 are reserved.
+
+On the node, use the interactive SSH command or specify public and local ports directly.
+
+~~~bash
+sudo vampire setup ssh 8907 22
+# From your client after the next sync
+ssh -p 8907 USER@GATEWAY_IP
+~~~
+
+The CLI checks the SSH banner on localhost. The dashboard **Set up SSH** button saves a mapping without checking the local service. Allow the public TCP port through the gateway firewall. Verify access in another session. This keeps existing SSH authentication, accounts and listeners unchanged. Other explicit rules and auto-forwarding can still expose the original port. Remove old rules and review automatic forwarding if needed.
 
 ---
 
@@ -161,7 +190,7 @@ sudo vampire 247 run "java -Xmx4G -jar server.jar nogui"
 | `sudo vampire add 0-65535 [tcp\|udp\|both]` | Forward `0–Max` (`0–65535`) TCP & UDP ports (skips `2244`, `7500` & `20000`) |
 | `sudo vampire add <port\|range> [proto]` | Forward a specific port or range (`tcp`, `udp`, or `both`) |
 | `sudo vampire remove <port\|all>` | Remove a port forward rule |
-| `sudo vampire setup ssh` | Configure SSH on port 24 (root + password) |
+| `sudo vampire setup ssh` | Choose a public port and an existing local SSH port |
 | `sudo vampire 247` | Enable 24/7 uptime & anti-SSH-disconnect shield |
 | `sudo vampire 247 app` | Interactive 24/7 service daemonizer wizard |
 | `sudo vampire status` | Check service health, IPv4 mode, nodes & active routes |

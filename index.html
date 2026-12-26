@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Vampire — 1-Command IP Routing &amp; Port Management Dashboard</title>
-  <meta name="description" content="1-command IP router, Custom Vampire Dashboard (:7500), Dedicated & Shared IPv4, 0-Max TCP/UDP port forwarding, SSH port 24 setup, and 24/7 disconnect protection.">
+  <meta name="description" content="1-command IP router, Custom Vampire Dashboard (:7500), Dedicated & Shared IPv4, 0-Max TCP/UDP port forwarding, custom SSH ports, and 24/7 disconnect protection.">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
@@ -365,11 +365,11 @@
       </div>
     </div>
 
-    <!-- SSH Setup on Port 24 -->
+    <!-- SSH forwarding -->
     <div class="card">
-      <div class="card-title"><span class="icon">🔑</span> SSH Setup &mdash; Port 24</div>
+      <div class="card-title"><span class="icon">🔑</span> Choose your SSH port</div>
       <p class="step-desc">
-        Configures SSH on <strong>Port 24</strong> with <code>PermitRootLogin yes</code> and <code>PasswordAuthentication yes</code>, prompts to set root password, forwards port 24 automatically, and prints your ready-to-use login command:
+        Pick a public port from your node’s assignment, such as <strong>8907</strong> from <code>8907-9987</code>. Forward it to your existing local SSH service, usually port 22. Your login settings stay unchanged.
       </p>
 
       <div class="cmd-box">
@@ -378,8 +378,8 @@
       </div>
 
       <div class="note-box">
-        <strong>Direct SSH Login:</strong> After setup, access your server anytime via:<br>
-        <code>ssh root@GATEWAY_IP -p 24</code>
+        <strong>Example login:</strong> After sync, test your chosen public port:<br>
+        <code>ssh -p 8907 USER@GATEWAY_IP</code>
       </div>
     </div>
 
@@ -437,7 +437,7 @@
             <span class="cmd-code">sudo vampire setup ssh</span>
             <button class="copy-btn" onclick="copyText('sudo vampire setup ssh', this)">Copy</button>
           </div>
-          <span class="cmd-item-desc">Setup SSH on port 24 with root login, password auth, and tunnel routing</span>
+          <span class="cmd-item-desc">Choose an assigned public port for your existing SSH service</span>
         </div>
         <div class="cmd-item">
           <div class="cmd-item-header">

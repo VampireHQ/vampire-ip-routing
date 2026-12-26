@@ -328,9 +328,58 @@ def sync_once(apply_reload=True, start_listeners=False):
     return data
 
 
+def setup_ssh(args):
+    if len(args) > 2:
+        raise ValueError("Usage: sudo vampire setup ssh [public-port] [local-port]")
+    env = load_env(NODE_ENV_FILE)
+    gateway = env.get("GATEWAY_IP")
+    if not gateway or not env.get("TOKEN"):
+        raise ValueError("Run SSH setup on an installed Vampire node.")
+    base = "http://{}:{}".format(gateway, env.get("DASHBOARD_PORT", "7500"))
+    headers = {"X-Vampire-Token": env["TOKEN"], "Content-Type": "application/json"}
+    with urllib.request.urlopen(urllib.request.Request(base + "/api/overview", headers=headers), timeout=6) as res:
+        info = json.load(res)
+    node = next(iter(info["nodes"].values()))
+    print(f"{node['name']} • {info['gateway']['mode']} IPv4 • Allowed ports {node['assigned_ports']}")
+    raw = args[0] if args else input("Public SSH port from this assignment: ").strip()
+    target = args[1] if len(args) > 1 else "22"
+    if not args:
+        target = input("Existing local SSH port [22]: ").strip() or "22"
+    for value in (raw, target):
+        if not re.fullmatch(r"[0-9]{1,5}", value) or not 1 <= int(value) <= 65535 or int(value) in SKIP_PORTS:
+            raise ValueError("Choose a non-reserved port between 1 and 65535.")
+    public, local = int(raw), int(target)
+    try:
+        with socket.create_connection(("127.0.0.1", local), timeout=4) as conn:
+            with conn.makefile("rb") as stream:
+                banner = stream.read(4)
+            if banner != b"SSH-":
+                raise ValueError("The local service did not return an SSH banner.")
+    except OSError as err:
+        raise ValueError(f"No SSH response on 127.0.0.1:{local}. Check sshd or specify its local port.") from err
+    req = urllib.request.Request(base + "/api/ssh", headers=headers,
+                                 data=json.dumps({"public": public, "local": local}).encode())
+    with urllib.request.urlopen(req, timeout=8) as res:
+        if not json.load(res).get("ok"):
+            raise ValueError("Gateway did not confirm the SSH rule.")
+    print(f"Saved TCP {public} → 127.0.0.1:{local}. Allow a node sync cycle, then test in a second terminal.")
+    print(f"ssh -p {public} USER@{gateway}")
+
+
 def main():
     signal.signal(signal.SIGTERM, lambda *_: os._exit(0))
     signal.signal(signal.SIGINT, lambda *_: os._exit(0))
+
+    if sys.argv[1:2] == ["--ssh"]:
+        try:
+            return setup_ssh(sys.argv[2:])
+        except urllib.error.HTTPError as err:
+            try:
+                sys.exit(json.loads(err.read()).get("error", str(err)))
+            except ValueError:
+                sys.exit(str(err))
+        except (OSError, ValueError, EOFError) as err:
+            sys.exit(str(err))
 
     if "--once" in sys.argv:
         try:
