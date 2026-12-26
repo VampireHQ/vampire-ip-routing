@@ -11,8 +11,6 @@ import vampireScript from "./vampire.sh";
 import landingHtml from "./index.html";
 import guideHtml from "./guide.html";
 
-const FALLBACK_KEY = "AQ.Ab8RN6IS0ITjOkeVLJC45xKAow6nANemr0HLEcMt1Ehf2MDTfg";
-
 const SYSTEM_PROMPT = `You are Vampire AI, the technical support assistant for VampireHosting (vampirenodes.in). VampireHosting v3.0 provides 1-command 24/7 IP routing, a Custom Multi-Feature Vampire Dashboard on Port 7500 (custom username & password chosen during gateway install), Dedicated IPv4 vs Shared IPv4 node port allocation (managed via "sudo vampire admin" on the gateway terminal or via http://<GATEWAY_IP>:7500), TCP & UDP port forwarding including 0-Max (0-65535) all-ports with live per-port traffic & speed monitoring, and on-demand test pages (off by default, start with sudo vampire test <port>, stop with sudo vampire test disable). Key commands: "sudo vampire gateway", "sudo vampire node --server IP --token TOKEN", "sudo vampire admin", "sudo vampire add 0-65535 both", "sudo vampire add <port> [tcp|udp|both]", "sudo vampire setup ssh" (choose an assigned public port), "sudo vampire 247", "sudo vampire status". Always warn users NOT to forward or use Port 2244 (in use to run the program), Port 7500 (reserved for our FRP / Vampire Dashboard), or Port 20000 (reserved to run the IPv4 tunnel). Provide concise, copy-paste-ready Linux bash commands.`;
 
 const TERMINAL_GUIDE = `
@@ -154,7 +152,7 @@ export default {
         status: 200,
         headers: {
           "Content-Type": "text/plain; charset=utf-8",
-          "Cache-Control": "no-cache",
+          "Cache-Control": "no-store",
           "X-Content-Type-Options": "nosniff",
         },
       });
@@ -189,8 +187,7 @@ async function handleAI(request, env) {
     );
   }
 
-  // Retrieve API Key: prefers Cloudflare secret, falls back to secure server constant
-  const apiKey = env.GEMINI_API_KEY || FALLBACK_KEY;
+  const apiKey = env.GEMINI_API_KEY;
   if (!apiKey) {
     return jsonResponse(
       { error: "AI service is temporarily unconfigured. Please try again shortly." },
