@@ -20,6 +20,16 @@ class RoutingTests(unittest.TestCase):
     def proxies(self):
         return d.build_desired_proxies_for_node(self.state, self.node)
 
+    def test_pasted_split(self):
+        d.set_mode(self.state,'shared')
+        self.assertEqual(self.assign('0–32767'),'1-32767')
+        second = d.op_create_node(self.state,'Second','32768–65535')
+        self.assertEqual(second['assigned_ports'],'32768-65535')
+        for sep in '‐‑‒–—―−﹘﹣－':
+            self.assertEqual(d.parse_port_ranges(f'8907 {sep} 9987')[0],[(8907,9987)])
+        with self.assertRaises(ValueError):
+            self.assign('0–32768')
+
     def test_ranges(self):
         self.assertEqual(self.assign('8907-9400, 9401-9987'), '8907-9987')
         self.assertEqual(d.count_ports_in_ranges(d.parse_port_ranges('8907-9987')[0]), 1081)

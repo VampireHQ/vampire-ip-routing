@@ -224,6 +224,10 @@ _PREV_SAMPLES = {}  # raw_proxy_name -> (ts, in_bytes, out_bytes, base_offset_in
 # ==============================================================================
 # PORT PARSING & VALIDATION
 # ==============================================================================
+# Accept typographic dashes copied from browsers and chat clients.
+PORT_DASHES = str.maketrans({c: "-" for c in "‐‑‒–—―−﹘﹣－"})
+
+
 def parse_port_ranges(spec, reject_explicit_reserved=True):
     """
     Parse a port specification like:
@@ -233,7 +237,7 @@ def parse_port_ranges(spec, reject_explicit_reserved=True):
     """
     if spec is None:
         raise ValueError("Port specification is required.")
-    raw = str(spec).strip().lower()
+    raw = str(spec).translate(PORT_DASHES).strip().lower()
     if not raw:
         raise ValueError("Port specification cannot be empty.")
 
@@ -703,284 +707,134 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Vampire Dashboard — Port Management &amp; Live Traffic</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
   <style>
-    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
-    :root {
-      --bg: #07070c;
-      --bg2: #0d0d17;
-      --card: rgba(15, 15, 26, 0.94);
-      --border: rgba(168, 85, 247, 0.24);
-      --border-h: rgba(168, 85, 247, 0.55);
-      --purple: #a855f7;
-      --purple-d: #7e22ce;
-      --crimson: #f43f5e;
-      --cyan: #06b6d4;
-      --green: #22c55e;
-      --amber: #f59e0b;
-      --text: #f1f5f9;
-      --muted: #94a3b8;
-      --dim: #64748b;
-      --mono: 'JetBrains Mono', monospace;
-    }
-    body {
-      background: var(--bg);
-      color: var(--text);
-      font-family: 'Outfit', sans-serif;
-      min-height: 100vh;
-      line-height: 1.5;
-      overflow-x: hidden;
-    }
-    body::before {
-      content: "";
-      position: fixed;
-      top: -220px; left: 50%;
-      transform: translateX(-50%);
-      width: 1100px; height: 700px;
-      background: radial-gradient(ellipse at 50% 20%, rgba(168,85,247,0.18) 0%, rgba(244,63,94,0.08) 45%, transparent 70%);
-      pointer-events: none; z-index: 0;
-    }
-    .wrap { position: relative; z-index: 1; max-width: 1240px; margin: 0 auto; padding: 24px 18px 70px; }
-
-    /* Reserved Port Warning Banner */
-    .warn-banner {
-      background: linear-gradient(90deg, rgba(245,158,11,0.14), rgba(244,63,94,0.13));
-      border: 1px solid rgba(245,158,11,0.5);
-      border-radius: 16px;
-      padding: 14px 20px;
-      margin-bottom: 20px;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 14px;
-      flex-wrap: wrap;
-      box-shadow: 0 10px 30px -10px rgba(245,158,11,0.2);
-    }
-    .warn-left { display: flex; align-items: center; gap: 12px; }
-    .warn-icon {
-      width: 38px; height: 38px; border-radius: 10px;
-      background: rgba(245,158,11,0.2); border: 1px solid rgba(245,158,11,0.5);
-      display: flex; align-items: center; justify-content: center;
-      font-size: 1.25rem; flex-shrink: 0;
-    }
-    .warn-title { font-weight: 700; color: #fde68a; font-size: 0.95rem; }
-    .warn-sub { font-size: 0.84rem; color: #fed7aa; }
-    .warn-pills { display: flex; gap: 8px; flex-wrap: wrap; }
-    .warn-pill {
-      font-family: var(--mono); font-size: 0.78rem; font-weight: 700;
-      padding: 6px 12px; border-radius: 999px;
-      background: rgba(0,0,0,0.45); border: 1px solid rgba(244,63,94,0.5); color: #fda4af;
-    }
-
-    /* Login View */
-    #login-view {
-      max-width: 450px; margin: 55px auto;
-      background: var(--card); border: 1px solid var(--border);
-      border-radius: 24px; padding: 36px 32px;
-      box-shadow: 0 30px 70px -15px rgba(0,0,0,0.85);
-    }
-    .brand { text-align: center; margin-bottom: 24px; }
-    .brand h1 {
-      font-size: 2rem; font-weight: 800;
-      background: linear-gradient(135deg, #fff 20%, #c084fc 65%, #f43f5e 100%);
-      -webkit-background-clip: text; -webkit-text-fill-color: transparent;
-    }
-    .brand p { color: var(--muted); font-size: 0.9rem; margin-top: 4px; }
-    .auth-tabs {
-      display: grid; grid-template-columns: 1fr 1fr; gap: 6px;
-      background: #05050a; padding: 5px; border-radius: 12px;
-      border: 1px solid rgba(255,255,255,0.07); margin-bottom: 20px;
-    }
-    .auth-tab {
-      background: transparent; border: none; color: var(--muted);
-      padding: 8px; border-radius: 9px; font-family: inherit;
-      font-weight: 600; font-size: 0.85rem; cursor: pointer;
-    }
-    .auth-tab.active { background: var(--purple-d); color: #fff; }
-
-    /* Topbar */
-    .topbar {
-      display: flex; align-items: center; justify-content: space-between;
-      gap: 16px; flex-wrap: wrap; margin-bottom: 22px;
-      background: var(--card); border: 1px solid var(--border);
-      padding: 16px 22px; border-radius: 20px;
-    }
-    .topbar-left { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
-    .topbar-title {
-      font-size: 1.45rem; font-weight: 800;
-      background: linear-gradient(135deg, #fff 25%, #c084fc 75%, #38bdf8 100%);
-      -webkit-background-clip: text; -webkit-text-fill-color: transparent;
-    }
-    .badge {
-      display: inline-flex; align-items: center; gap: 7px;
-      padding: 5px 12px; border-radius: 999px; font-size: 0.76rem;
-      font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px;
-    }
-    .badge-green { background: rgba(34,197,94,0.15); border: 1px solid rgba(34,197,94,0.4); color: #4ade80; }
-    .badge-purple { background: rgba(168,85,247,0.16); border: 1px solid rgba(168,85,247,0.42); color: #d8b4fe; }
-    .badge-cyan { background: rgba(6,182,212,0.15); border: 1px solid rgba(6,182,212,0.4); color: #67e8f9; }
-    .badge-red { background: rgba(244,63,94,0.16); border: 1px solid rgba(244,63,94,0.4); color: #fda4af; }
-    .dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; box-shadow: 0 0 8px currentColor; }
-
-    /* Stats Grid */
-    .stats-grid {
-      display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
-      gap: 14px; margin-bottom: 22px;
-    }
-    .stat-card {
-      background: var(--card); border: 1px solid var(--border);
-      border-radius: 18px; padding: 18px 20px;
-    }
-    .stat-label { font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.6px; color: var(--muted); font-weight: 600; }
-    .stat-val { font-family: var(--mono); font-size: 1.55rem; font-weight: 700; margin-top: 6px; color: #fff; }
-    .stat-sub { font-size: 0.8rem; color: var(--dim); margin-top: 4px; font-family: var(--mono); }
-
-    /* Navigation Tabs */
-    .nav-tabs { display: flex; gap: 10px; margin-bottom: 20px; flex-wrap: wrap; }
-    .nav-btn {
-      background: rgba(15,15,26,0.85); border: 1px solid var(--border);
-      color: var(--muted); padding: 10px 20px; border-radius: 12px;
-      font-family: inherit; font-size: 0.92rem; font-weight: 600; cursor: pointer;
-      transition: all 0.2s;
-    }
-    .nav-btn:hover { border-color: var(--border-h); color: #fff; }
-    .nav-btn.active { background: var(--purple-d); border-color: var(--purple); color: #fff; box-shadow: 0 6px 20px rgba(126,34,206,0.45); }
-
-    /* Cards & Forms */
-    .card {
-      background: var(--card); border: 1px solid var(--border);
-      border-radius: 20px; padding: 24px; margin-bottom: 20px;
-    }
-    .card-header {
-      display: flex; align-items: center; justify-content: space-between;
-      gap: 12px; flex-wrap: wrap; margin-bottom: 18px;
-      padding-bottom: 12px; border-bottom: 1px solid rgba(255,255,255,0.07);
-    }
-    .card-title { font-size: 1.15rem; font-weight: 700; color: #fff; }
-    .form-grid {
-      display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
-      gap: 12px; align-items: end;
-    }
-    .field { display: flex; flex-direction: column; gap: 6px; }
-    .field label { font-size: 0.78rem; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.5px; }
-    input, select {
-      background: #05050b; border: 1px solid rgba(168,85,247,0.28);
-      color: #fff; padding: 10px 13px; border-radius: 10px;
-      font-family: inherit; font-size: 0.9rem; outline: none; width: 100%;
-    }
-    input:focus, select:focus { border-color: var(--purple); box-shadow: 0 0 0 3px rgba(168,85,247,0.18); }
-    .mono-input { font-family: var(--mono); font-size: 0.86rem; }
-
-    .btn {
-      background: var(--purple-d); color: #fff; border: none;
-      padding: 10px 18px; border-radius: 10px; font-family: inherit;
-      font-weight: 600; font-size: 0.88rem; cursor: pointer;
-      transition: all 0.18s; display: inline-flex; align-items: center; justify-content: center; gap: 7px;
-    }
-    .btn:hover { background: var(--purple); transform: translateY(-1px); }
-    .btn-green { background: #15803d; }
-    .btn-green:hover { background: #16a34a; }
-    .btn-crimson { background: rgba(244,63,94,0.18); border: 1px solid rgba(244,63,94,0.45); color: #fda4af; }
-    .btn-crimson:hover { background: #e11d48; color: #fff; }
-    .btn-outline { background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.14); color: #e2e8f0; }
-    .btn-outline:hover { background: rgba(168,85,247,0.16); border-color: var(--purple); }
-    .btn-sm { padding: 6px 12px; font-size: 0.78rem; border-radius: 8px; }
-
-    /* Quick 0-Max Bar */
-    .quick-bar {
-      display: flex; align-items: center; justify-content: space-between;
-      gap: 12px; flex-wrap: wrap;
-      background: rgba(168,85,247,0.08); border: 1px solid rgba(168,85,247,0.28);
-      border-radius: 14px; padding: 14px 18px; margin-bottom: 18px;
-    }
-    .quick-actions { display: flex; gap: 8px; flex-wrap: wrap; }
-
-    /* Tables */
-    .table-wrap { overflow-x: auto; }
-    table { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
-    th {
-      text-align: left; padding: 11px 12px; color: var(--muted);
-      font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.6px;
-      border-bottom: 1px solid rgba(255,255,255,0.08);
-    }
-    td { padding: 12px; border-bottom: 1px solid rgba(255,255,255,0.05); vertical-align: middle; }
-    tr:hover td { background: rgba(255,255,255,0.02); }
-    .mono { font-family: var(--mono); }
-
-    /* Bandwidth SVG Chart */
-    .chart-box {
-      background: #05050b; border: 1px solid rgba(168,85,247,0.2);
-      border-radius: 14px; padding: 14px; height: 155px; position: relative;
-    }
-    .chart-legend {
-      display: flex; gap: 18px; font-size: 0.8rem; color: var(--muted); margin-bottom: 6px;
-    }
-    .alert-msg {
-      padding: 11px 15px; border-radius: 10px; font-size: 0.86rem; margin-bottom: 14px; display: none;
-    }
-    .alert-err { background: rgba(244,63,94,0.16); border: 1px solid rgba(244,63,94,0.5); color: #fecdd3; display: block; }
-    .alert-ok { background: rgba(34,197,94,0.15); border: 1px solid rgba(34,197,94,0.45); color: #bbf7d0; display: block; }
-
-    .cmd-snippet {
-      background: #040409; border: 1px solid rgba(168,85,247,0.3);
-      border-radius: 10px; padding: 10px 12px; font-family: var(--mono);
-      font-size: 0.78rem; color: #e2e8f0; word-break: break-all; margin-top: 8px;
-    }
-    .hidden { display: none !important; }
-    :root { color-scheme:dark; --bg:#080d17; --card:#101929; --border:#29364d; --muted:#adbbd1; --dim:#93a7c4; --cyan:#5ce1db; }
-    body::before { background:radial-gradient(ellipse,#30245760,transparent 70%); }
-    .card,.stat-card,.topbar { border-radius:15px; box-shadow:0 6px 20px #03061030; }
-    .stat-card { background:linear-gradient(120deg,#17233a,#101929); }
-    .quick-bar { background:#13283a; border-color:#24516a; }
-    input,select { min-width:0; background:#090f1d; border-color:#354564; }
-    .field { min-width:0; }
-    .field label, th { letter-spacing:.07em; font-size:.73rem; }
-    th { background:#162238; }
-    :focus-visible { outline:3px solid #65e7da; outline-offset:3px; }
-    .hint { font-size:.86rem; color:var(--muted); overflow-wrap:anywhere; }
-    .port-dialog { margin:auto; width:min(460px,94vw); padding:24px; color:var(--text); background:var(--card); border:1px solid #475877; border-radius:18px; }
-    .port-dialog::backdrop { background:#020617cc; backdrop-filter:blur(4px); }
-    .port-dialog form { display:grid; gap:16px; }
-    .port-dialog .quick-actions { justify-content:flex-end; }
-    .port-dialog h2 { font-size:1.25rem; overflow-wrap:anywhere; }
-    .preview { color:var(--cyan); font-size:.88rem; }
-    .port-types { margin:0 0 16px; }
-    .port-types [aria-pressed="true"] { background:#244359; color:#91fff0; border-color:#54dccb; }
-    #create-port-form .form-grid { grid-template-columns:repeat(auto-fit,minmax(min(215px,100%),1fr)); }
-    .preview.invalid { color:#fda4af; }
-    #global-msg { position:sticky; top:10px; z-index:8; backdrop-filter:blur(20px); }
-    @media(max-width:640px) {
-      .wrap { padding:12px 10px 40px; }
-      .card,.topbar,.stat-card,.quick-bar { padding:14px; }
-      .form-grid { grid-template-columns:1fr; }
-      .stats-grid { grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
-      .stat-card { overflow-wrap:anywhere; }
-      .quick-actions .btn { flex:1; }
-      .card-header>div { flex-wrap:wrap; max-width:100%; }
-      input,select { font-size:16px; }
-    }
+* { box-sizing:border-box; margin:0; padding:0 }
+:root { color-scheme:dark; --bg:#0a1018; --card:#111b27; --border:#263344; --muted:#9caec2; --dim:#8194aa; --cyan:#54e2c5; --mono:Consolas,monospace; --purple:#aaa4ff; --green:#5cdeb0; --amber:#fac67a }
+body { background:var(--bg); color:#eef4fb; font:14px/1.5 "Segoe UI",system-ui,sans-serif }
+.hidden,.alert-msg { display:none!important }
+.alert-msg.alert-ok,.alert-msg.alert-err { display:block!important; padding:12px 16px; background:#123531; color:#91efd6; border-radius:9px; margin-bottom:16px; overflow-wrap:anywhere }
+.alert-msg.alert-err { background:#41222d; color:#ffbcc7 }
+#global-msg { position:sticky; top:10px; z-index:5 }
+button,input,select { font:inherit; color:inherit }
+button,a { cursor:pointer; text-decoration:none }
+button { border:0; background:none }
+button:disabled { opacity:.6; cursor:wait }
+:focus-visible { outline:2px solid var(--cyan); outline-offset:3px }
+.mono,.mono-input,code { font:13px/1.55 var(--mono); overflow-wrap:anywhere }
+#app-view { margin-left:212px; padding:28px clamp(18px,3vw,54px) 50px; max-width:1680px }
+.sidebar { position:fixed; inset:0 auto 0 0; width:212px; background:#0d1520; border-right:1px solid var(--border); padding:29px 16px; display:flex; flex-direction:column; overflow:auto }
+.logo { display:flex; gap:10px; align-items:center; font-size:22px; font-weight:750; letter-spacing:-.8px; margin:0 8px }
+.logo svg { width:34px; height:34px }
+.eyebrow { text-transform:uppercase; color:var(--dim); letter-spacing:1.8px; font-size:10px; font-weight:700; margin:36px 12px 12px }
+.nav-tabs { display:grid; gap:6px }
+.nav-btn { display:flex; align-items:center; gap:11px; color:var(--muted); font-weight:550; padding:11px 12px; border-radius:9px }
+.nav-btn svg { width:18px; height:18px; flex:none }
+.nav-btn:hover,.btn-outline:hover { background:#223248; color:white }
+.nav-btn.active,.port-types [aria-pressed=true],.auth-tab.active { background:#153936; color:#76eed3 }
+.side-bottom { margin-top:auto; padding:24px 6px 0; display:grid; gap:11px; color:var(--muted); font-size:12px }
+.side-bottom a { color:var(--cyan) }
+.topbar,.card-header,.quick-bar,.quick-actions,.chart-legend,.topbar-left,.port-key { display:flex; align-items:center; gap:10px; flex-wrap:wrap }
+.topbar,.card-header,.quick-bar { justify-content:space-between; margin-bottom:18px }
+h1 { font-size:clamp(24px,2.3vw,34px); font-weight:650; letter-spacing:-1px }
+.hint,.stat-sub,.preview,.chart-legend { color:var(--muted); font-size:13px; overflow-wrap:anywhere }
+.preview { color:var(--cyan) }
+.preview.invalid { color:#ff9fae }
+.preview:not(:empty) { margin:10px 0 }
+.badge { display:inline-flex; align-items:center; gap:7px; font:600 12px/1.5 "Segoe UI",sans-serif; padding:4px 9px; border-radius:7px; background:#233248; color:#c2d5ec }
+.badge-green { background:#143932; color:#7aeccb }
+.badge-red { background:#412531; color:#ffafbf }
+.badge-purple { background:#292846; color:#c6bfff }
+.badge-cyan { color:#91dbff; background:#153044 }
+.dot { width:7px; height:7px; background:currentColor; border-radius:50% }
+.stats-grid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:14px; margin-bottom:20px }
+.stat-card,.card,.port-dialog,#login-view { background:var(--card); border:1px solid var(--border); border-radius:14px; padding:21px; min-width:0 }
+.stat-card { padding:16px 18px; font-variant-numeric:tabular-nums }
+.stat-label { color:#bfd0e3; font-size:13px; display:flex; align-items:center; gap:8px }
+.stat-label svg { width:17px; height:17px; color:var(--cyan) }
+.stat-card:nth-child(2) svg { color:#b9a8ff }
+.stat-val { font-size:clamp(20px,2vw,30px); font-weight:650; letter-spacing:-.7px; margin:4px 0; overflow-wrap:anywhere }
+.card { margin-bottom:18px }
+.card-title,h2 { font-size:18px; letter-spacing:-.35px; font-weight:650 }
+.card-header>div,.field { min-width:0; max-width:100%; flex-wrap:wrap }
+.form-grid { display:grid; gap:15px; grid-template-columns:repeat(auto-fit,minmax(min(192px,100%),1fr)); align-items:end }
+.field { display:grid; gap:6px }
+.field label { font-weight:550; color:#c0cede; font-size:13px }
+input,select { width:100%; min-width:0; background:#0b131d; border:1px solid #324255; border-radius:8px; height:41px; padding:0 11px }
+input::placeholder { color:#7f93a9 }
+.btn,.auth-tab { display:inline-flex; align-items:center; justify-content:center; border-radius:8px; font:600 14px/1.35 "Segoe UI",sans-serif; min-height:41px; padding:9px 15px; background:var(--cyan); color:#08221e; transition:background .16s }
+.btn:hover { background:#8df1dc }
+.btn-outline,.auth-tab { border:1px solid #324359; background:#192535; color:#d3deec }
+.btn-crimson { background:#392432; color:#ffafbf }
+.btn-crimson:hover { background:#592537 }
+.btn-sm { font-size:12px; min-height:32px; padding:6px 11px }
+.quick-bar { background:#162434; padding:12px 16px; border-radius:10px }
+.port-types { gap:5px; margin-bottom:16px }
+.port-types [aria-pressed=true] { border-color:#337469 }
+.chart-box { background:repeating-linear-gradient(0deg,#2a3849 0 1px,transparent 1px 30px); height:120px }
+.chart-legend { gap:16px }
+.table-wrap { overflow:auto }
+table { width:100%; border-collapse:collapse; font-size:13px }
+th,td { text-align:left; padding:13px 10px; border-bottom:1px solid var(--border) }
+th { color:var(--muted); font-size:12px; font-weight:550; background:#162332 }
+td { overflow-wrap:anywhere }
+td .btn { white-space:nowrap }
+tr:last-child td { border-bottom:0 }
+tr:hover td { background:#142130 }
+#login-view,.port-dialog { margin:auto; padding:28px; color:inherit; width:min(440px,94vw); box-shadow:0 24px 70px #0005 }
+#login-view { margin:12vh auto 0 }
+.brand .logo { justify-content:center; margin-bottom:10px }
+.brand p { text-align:center; color:var(--muted) }
+.auth-tabs { display:grid; grid-template-columns:1fr 1fr; gap:6px; margin:24px 0 }
+.port-dialog::backdrop { background:#050b14c9; backdrop-filter:blur(5px) }
+.port-dialog form { display:grid; gap:15px }
+.port-dialog .quick-actions { justify-content:flex-end }
+#install-text { display:block; white-space:pre-wrap; background:#080f18; padding:14px; margin:18px 0; user-select:all }
+.port-track { position:relative; margin:16px 0 9px; height:14px; background:#29384b; border-radius:6px; overflow:hidden }
+.port-track span { position:absolute; height:100%; border-right:1px solid var(--card) }
+.port-key { gap:8px 20px; font-size:13px; color:#c8d6e6 }
+.port-key span { overflow-wrap:anywhere }
+.port-key i { display:inline-block; width:9px; height:9px; border-radius:3px; margin-right:6px }
+#new-node-form { border-top:1px solid var(--border); margin-top:20px; padding-top:18px }
+#new-node-form h2 { margin-bottom:14px }
+@media(max-width:1100px) {
+ .sidebar { position:static; width:auto; padding:0; background:none; border:0; overflow:visible; margin-bottom:24px }
+ #app-view { margin:0; padding:18px }
+ .sidebar .logo { margin:0 0 16px }
+ .side-bottom { position:absolute; right:18px; top:20px; display:flex; align-items:center; padding:0 }
+ .side-bottom p,.eyebrow { display:none }
+ .nav-tabs { display:flex; flex-wrap:wrap; border-bottom:1px solid var(--border); padding-bottom:10px }
+ .stat-card { padding:12px }
+}
+@media(max-width:760px) {
+ #app-view { padding:12px }
+ .sidebar { margin-bottom:14px }
+ .side-bottom { top:13px; right:12px }
+ .side-bottom a { display:none }
+ .nav-tabs { display:grid; grid-template-columns:repeat(2,1fr); gap:4px }
+ .nav-btn { font-size:13px; padding:9px 6px; gap:7px }
+ .stats-grid { grid-template-columns:1fr 1fr; gap:8px; margin-bottom:12px }
+ .form-grid { grid-template-columns:minmax(0,1fr) }
+ .field { grid-column:auto!important }
+ input,select { font-size:16px }
+ .stat-label,.stat-sub { font-size:12px }
+ .card { padding:14px; margin-bottom:12px }
+ .quick-actions { gap:5px }
+ .btn-sm { padding:7px 9px }
+ #panel-nodes thead { display:none }
+ #panel-nodes tr { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); padding:10px 0; border-top:1px solid var(--border) }
+ #panel-nodes td { padding:7px 3px; border:0 }
+ #panel-nodes table,#nodes-tbody { display:block }
+ .chart-legend { gap:8px }
+}
   </style>
 </head>
 <body>
   <div class="wrap">
-    <!-- ALWAYS-VISIBLE WARNING SIGN FOR PORTS 2244, 7500 & 20000 -->
-    <div class="warn-banner">
-      <div class="warn-left">
-        <div class="warn-icon">⚠️</div>
-        <div>
-          <div class="warn-title">Protected ports</div>
-          <div class="warn-sub">Ranges automatically skip 2244, 7500, 17400, 17500 and 20000.</div>
-        </div>
-      </div>
-    </div>
-
     <!-- LOGIN VIEW -->
     <div id="login-view" class="hidden">
       <div class="brand">
-        <h1>🦇 Vampire Dashboard</h1>
-        <p>Port Management, 0&ndash;Max TCP/UDP Routing &amp; Live Traffic</p>
+        <div class="logo"><svg viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="10" fill="#54e2c5"/><path fill="#0c2026" d="M4 9l10 4 4 9 4-9 10-4-5 9-4 1-5 10-5-10-4-1z"/></svg>Vampire</div>
+        <p>Sign in to manage your gateway</p>
       </div>
       <div class="auth-tabs">
         <button class="auth-tab active" id="tab-admin-login" onclick="setAuthMode('admin')">Hosting Admin</button>
@@ -1010,62 +864,57 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
 
     <!-- MAIN APP VIEW -->
     <div id="app-view" class="hidden">
-      <div class="topbar">
-        <div class="topbar-left">
-          <span class="topbar-title">🦇 Vampire Control Center</span>
-          <span class="badge badge-green" id="engine-badge"><span class="dot"></span>Tunnel Online</span>
-          <span class="badge badge-purple" id="mode-badge">Dedicated IPv4</span>
-          <span class="badge badge-cyan mono" id="ip-badge">0.0.0.0</span>
+      <aside class="sidebar"><div class="logo"><svg viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="10" fill="#54e2c5"/><path fill="#0c2026" d="M4 9l10 4 4 9 4-9 10-4-5 9-4 1-5 10-5-10-4-1z"/></svg>Vampire</div><div class="eyebrow">Workspace</div><nav class="nav-tabs"><button class="nav-btn active" id="nav-ports" onclick="switchTab('ports')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7h18l-4-4m4 14H3l4 4M3 7l4 4m14 6-4-4"/></svg>Port forwarding</button>
+<button class="nav-btn" id="nav-nodes" onclick="switchTab('nodes')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4h18v6H3zM3 14h18v6H3zM7 7h1m-1 10h1"/></svg>Nodes & IPv4</button>
+<button class="nav-btn" id="nav-checker" onclick="switchTab('checker')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12h5l3-8 4 16 3-8h5"/></svg>Diagnostics</button>
+<button class="nav-btn" id="nav-settings" onclick="switchTab('settings')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7h6m4 0h8M3 17h10m4 0h4M9 5h4v4H9zM13 15h4v4h-4z"/></svg>Settings</button>
+</nav>
+        <div class="side-bottom">
+          <p>Protected ports<br>2244, 7500, 17400, 17500 and 20000</p>
+          <a id="success-page-link" href="#" target="_blank" rel="noopener">Verification page ↗</a>
+          <button class="btn btn-outline btn-sm" onclick="doLogout()">Sign out</button>
         </div>
-        <div style="display:flex; gap:10px; align-items:center;">
-          <a id="success-page-link" href="#" target="_blank" class="btn btn-outline btn-sm">Success Page (:8080)</a>
-          <button class="btn btn-crimson btn-sm" onclick="doLogout()">Logout</button>
-        </div>
-      </div>
+      </aside>
+      <header class="topbar">
+        <div><h1 id="page-title">Port forwarding</h1><div class="hint" id="ip-badge"></div></div>
+        <div class="topbar-left"><span class="badge" id="mode-badge"></span><span class="badge" id="engine-badge"></span></div>
+      </header>
 
       <!-- LIVE STATS OVERVIEW -->
       <div class="stats-grid">
         <div class="stat-card">
-          <div class="stat-label">Live Download (Traffic In)</div>
+          <div class="stat-label"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v17m-7-7 7 7 7-7"/></svg>Inbound</div>
           <div class="stat-val" id="stat-in-speed">0 B/s</div>
           <div class="stat-sub">Total In: <span id="stat-in-total">0 B</span></div>
         </div>
         <div class="stat-card">
-          <div class="stat-label">Live Upload (Traffic Out)</div>
+          <div class="stat-label"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 21V4m-7 7 7-7 7 7"/></svg>Outbound</div>
           <div class="stat-val" id="stat-out-speed">0 B/s</div>
           <div class="stat-sub">Total Out: <span id="stat-out-total">0 B</span></div>
         </div>
         <div class="stat-card">
-          <div class="stat-label">Active Connections</div>
+          <div class="stat-label"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12h5l3-8 4 16 3-8h5"/></svg>Connections</div>
           <div class="stat-val" id="stat-conns">0</div>
-          <div class="stat-sub">Live TCP + UDP Sessions</div>
+          <div class="stat-sub">TCP and UDP sessions</div>
         </div>
         <div class="stat-card">
-          <div class="stat-label">Active Forwarded Ports</div>
+          <div class="stat-label"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4h16v6H4zM4 14h16v6H4z"/></svg>Active proxies</div>
           <div class="stat-val" id="stat-proxies">0</div>
           <div class="stat-sub" id="stat-nodes-sub">Nodes Connected: 0</div>
         </div>
       </div>
 
-      <!-- NAVIGATION TABS -->
-      <div class="nav-tabs">
-        <button class="nav-btn active" id="nav-ports" onclick="switchTab('ports')">⚡ Port Forwarding &amp; Live Traffic</button>
-        <button class="nav-btn" id="nav-checker" onclick="switchTab('checker')">🔍 Port Checker &amp; Test Pages</button>
-        <button class="nav-btn" id="nav-nodes" onclick="switchTab('nodes')">🖥️ IPv4 Sharing &amp; Node Allocation</button>
-        <button class="nav-btn" id="nav-settings" onclick="switchTab('settings')">⚙️ Gateway Settings</button>
-      </div>
-
-      <div id="global-msg" class="alert-msg"></div>
+      <div role="status" id="global-msg" class="alert-msg"></div>
 
       <!-- TAB 1: PORT MANAGEMENT & PER-PORT TRAFFIC -->
       <div id="panel-ports">
         <!-- LIVE BANDWIDTH GRAPH -->
         <div class="card">
           <div class="card-header" style="margin-bottom:10px;">
-            <div class="card-title">📈 Real-Time Bandwidth Monitor</div>
+            <div class="card-title">Bandwidth</div>
             <div class="chart-legend">
-              <span><strong style="color:#38bdf8;">●</strong> Traffic In (Download)</span>
-              <span><strong style="color:#c084fc;">●</strong> Traffic Out (Upload)</span>
+              <span><strong style="color:#38bdf8;">●</strong> Inbound</span>
+              <span><strong style="color:#c084fc;">●</strong> Outbound</span>
             </div>
           </div>
           <div class="chart-box">
@@ -1080,7 +929,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
         <div class="card">
           <div class="card-header">
             <div>
-              <div class="card-title">Port forwarding</div>
+              <div class="card-title">Create a forwarding rule</div>
               <div class="hint" id="active-ports"></div>
             </div>
             <button class="btn btn-outline btn-sm" onclick="openSSH()">Set up SSH</button>
@@ -1147,7 +996,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
         <!-- CONFIGURED PORT FORWARDING RULES -->
         <div class="card">
           <div class="card-header">
-            <div class="card-title">📋 Configured Port Rules</div>
+            <div class="card-title">Forwarding rules</div>
             <div style="font-size:0.82rem; color:var(--muted);" id="assigned-summary"></div>
           </div>
           <div class="table-wrap">
@@ -1171,7 +1020,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
         <!-- PER-PORT LIVE TRAFFIC TABLE -->
         <div class="card">
           <div class="card-header">
-            <div class="card-title">📡 Live Per-Port Traffic &amp; Connections (TCP &amp; UDP)</div>
+            <div class="card-title">Live port traffic</div>
             <input type="text" id="traffic-filter" placeholder="Filter by port, protocol, or node..." style="max-width:260px; padding:7px 12px; font-size:0.83rem;" oninput="renderTrafficTable()">
           </div>
           <div class="table-wrap">
@@ -1200,7 +1049,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
         <div class="card">
           <div class="card-header">
             <div>
-              <div class="card-title">🔍 End-to-End Port Forwarding Checker (TCP &amp; UDP)</div>
+              <div class="card-title">Check connectivity</div>
               <div style="font-size:0.84rem; color:var(--muted); margin-top:3px;">
                 Verify whether every forwarded port is bound on the Gateway AND reachable all the way to your Node server.
               </div>
@@ -1246,7 +1095,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
         <div class="card">
           <div class="card-header">
             <div>
-              <div class="card-title">🌐 Built-in Port Test Pages (Visual Browser &amp; UDP Echo Verification)</div>
+              <div class="card-title">Test pages</div>
               <div style="font-size:0.84rem; color:var(--muted); margin-top:3px;">
                 No app running on a port yet? Spin up an instant <strong>Vampire Port Verification Webpage</strong> + <strong>UDP Echo Responder</strong> on your Node so you can open <code class="mono">http://GATEWAY_IP:PORT</code> in your browser to prove forwarding works!
               </div>
@@ -1288,9 +1137,9 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
         <div class="card">
           <div class="card-header">
             <div>
-              <div class="card-title">🌐 Gateway IPv4 Routing Mode</div>
+              <div class="card-title">IPv4 allocation</div>
               <div style="font-size:0.84rem; color:var(--muted); margin-top:3px;">
-                Dedicated IPv4 serves one node. To share this IP, assign the primary node a smaller range first, then select Shared IPv4. Switching modes keeps existing limits.
+                Use shared mode for multiple nodes. Each node needs its own port range.
               </div>
             </div>
             <div style="display:flex; gap:8px;">
@@ -1299,26 +1148,29 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
             </div>
           </div>
 
+          <div id="pool"></div>
+          <p class="hint" style="margin-top:12px">A range starting at 0 begins at port 1. Protected ports are skipped. Example split: 0–32767 and 32768–65535.</p>
           <form id="new-node-form" onsubmit="createNode(event)">
+            <h2>Add a node</h2>
             <div id="new-preview" class="preview" aria-live="polite"></div>
             <div class="form-grid">
               <div class="field">
-                <label>New Node Name</label>
+                <label>Node name</label>
                 <input type="text" id="new-node-name" placeholder="e.g. Customer-MC-01">
               </div>
               <div class="field">
-                <label>Assigned Ports (TCP &amp; UDP)</label>
+                <label>Assigned ports (TCP &amp; UDP)</label>
                 <input type="text" id="new-node-ports" class="mono-input" placeholder="8907-9987, 25565" required oninput="preview(this.value, 'new-preview')">
               </div>
               <div class="field">
-                <label>Auto-Forward Open Ports</label>
+                <label>Auto-forward open ports</label>
                 <select id="new-node-auto">
-                  <option value="true">Enabled (Auto-Sync)</option>
-                  <option value="false">Manual Rules Only</option>
+                  <option value="true">Enabled</option>
+                  <option value="false">Manual rules only</option>
                 </select>
               </div>
               <div class="field">
-                <button type="submit" class="btn btn-green">Create Node &amp; Assign Ports</button>
+                <button type="submit" class="btn btn-green">Create node</button>
               </div>
             </div>
           </form>
@@ -1326,7 +1178,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
 
         <div class="card">
           <div class="card-header">
-            <div class="card-title">🖥️ Registered Nodes &amp; Port Allocations</div>
+            <div class="card-title">Registered nodes</div>
           </div>
           <div class="table-wrap">
             <table>
@@ -1337,7 +1189,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
                   <th>Assigned Ports</th>
                   <th>Auto-Sync</th>
                   <th>Live Traffic</th>
-                  <th>1-Command Node Connect &amp; Actions</th>
+                  <th>Actions</th>
                 </tr>
               </thead>
               <tbody id="nodes-tbody"></tbody>
@@ -1350,7 +1202,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       <div id="panel-settings" class="hidden">
         <div class="card" style="max-width:560px;">
           <div class="card-header">
-            <div class="card-title">🔐 Update Dashboard Credentials</div>
+            <div class="card-title">Dashboard login</div>
           </div>
           <form onsubmit="updateCredentials(event)">
             <div class="field" style="margin-bottom:14px;">
@@ -1368,6 +1220,15 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     </div>
   </div>
 
+  <dialog class="port-dialog" id="install" aria-label="Connect node">
+    <h2>Connect node</h2>
+    <p class="hint">Run on the node. This command contains its private token.</p>
+    <code id="install-text"></code>
+    <div class="quick-actions">
+      <button class="btn btn-outline" onclick="byId('install').close()">Close</button>
+      <button class="btn" onclick="copyInstall(this)" id="copy-install">Copy command</button>
+    </div>
+  </dialog>
   <dialog class="port-dialog" id="allocation" aria-labelledby="allocation-title">
     <form onsubmit="saveAssignment(event)">
       <h2 id="allocation-title"></h2>
@@ -1423,11 +1284,13 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       return d.innerHTML;
     }
 
+    let alertTimer;
     function showMsg(text, isErr) {
+      clearTimeout(alertTimer);
       const el = document.getElementById('global-msg');
       el.textContent = text;
       el.className = 'alert-msg ' + (isErr ? 'alert-err' : 'alert-ok');
-      setTimeout(() => { el.className = 'alert-msg'; }, 5000);
+      alertTimer = setTimeout(() => { el.className = 'alert-msg'; }, 5000);
     }
 
     function setAuthMode(m) {
@@ -1439,13 +1302,14 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     }
 
     const byId = id => document.getElementById(id);
+    const normalizePorts = value => value.replace(/[‐‑‒–—―−﹘﹣－]/g, '-').trim();
     function preview(value, id) {
       const out = byId(id);
       out.className = 'preview';
       out.textContent = '';
       if (!value.trim()) return;
       const reserved = new Set(Object.keys(appData.gateway.reserved_ports).map(Number));
-      const parts = value.toLowerCase().split(',').map(v => v.trim());
+      const parts = normalizePorts(value).toLowerCase().split(',').map(v => v.trim());
       const ranges = [];
       for (let part of parts) {
         if (['all','*'].includes(part)) part = '1-65535';
@@ -1470,6 +1334,16 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       out.textContent = count.toLocaleString() + (count === 1 ? ' usable port' : ' usable ports') +
         (count > 500 ? ' · Only listening ports are forwarded for large ranges.' : '');
     }
+    byId('rule-ports').addEventListener('paste', event => {
+      const spec = normalizePorts(event.clipboardData.getData('text'));
+      if (!spec.includes('-') && !spec.includes(',')) return;
+      if (format !== 'list') {
+        event.preventDefault();
+        portMode('list');
+        byId('rule-ports').value = spec;
+        updatePortPreview();
+      }
+    });
     let format = 'single';
     function portMode(next) {
       if (format === next) return;
@@ -1491,7 +1365,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     }
     function portSpec() {
       const start = byId('rule-ports');
-      if (format === 'list') return start.value.trim();
+      if (format === 'list') return normalizePorts(start.value);
       if (!start.value) return '';
       return format === 'range' ? start.valueAsNumber + '-' + byId('rule-end').valueAsNumber : String(start.valueAsNumber);
     }
@@ -1545,6 +1419,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     }
 
     function showLogin() {
+      byId('install-text').textContent = '';
       appData = null;
       document.querySelectorAll('dialog[open]').forEach(dialog => dialog.close());
       switchTab('ports');
@@ -1578,6 +1453,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     }
 
     function switchTab(tab) {
+      byId('page-title').textContent = byId('nav-'+tab).textContent;
       ['ports', 'checker', 'nodes', 'settings'].forEach(t => {
         document.getElementById('nav-' + t).classList.toggle('active', t === tab);
         document.getElementById('panel-' + t).classList.toggle('hidden', t !== tab);
@@ -1607,12 +1483,12 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       document.getElementById('rule-node-wrap').classList.toggle('hidden', !isAdmin);
       document.getElementById('checker-node-wrap').classList.toggle('hidden', !isAdmin);
 
-      document.getElementById('ip-badge').textContent = gw.public_ip + ' (:20000)';
+      document.getElementById('ip-badge').textContent = 'Gateway  /  ' + gw.public_ip;
       const mBadge = document.getElementById('mode-badge');
-      mBadge.textContent = gw.mode === 'shared' ? 'Shared IPv4 Mode' : 'Dedicated IPv4 Mode';
+      mBadge.textContent = gw.mode === 'shared' ? 'Shared IPv4' : 'Dedicated IPv4';
       const eBadge = document.getElementById('engine-badge');
       eBadge.className = 'badge ' + (tr.frps_online ? 'badge-green' : 'badge-red');
-      eBadge.innerHTML = '<span class="dot"></span>' + (tr.frps_online ? 'Tunnel Engine Online' : 'Tunnel Starting');
+      eBadge.innerHTML = '<span class="dot"></span>' + (tr.frps_online ? 'Tunnel online' : 'Tunnel offline');
 
       const spLink = document.getElementById('success-page-link');
       spLink.href = 'http://' + gw.public_ip + ':' + (gw.success_port || 8080);
@@ -1729,14 +1605,46 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       }).join('');
     }
 
+    function showInstall(id) {
+      const gw = appData.gateway;
+      byId('install-text').textContent = `curl -sSL ${gw.install_url} | sudo bash -s -- node --server ${gw.public_ip} --token ${appData.nodes[id].token}`;
+      byId('copy-install').textContent = 'Copy command';
+      byId('install').showModal();
+    }
+    async function copyInstall(btn) {
+      try {
+        await navigator.clipboard.writeText(byId('install-text').textContent);
+        btn.textContent = 'Copied';
+      } catch {
+        window.getSelection().selectAllChildren(byId('install-text'));
+        btn.textContent = 'Selected · Copy manually';
+      }
+    }
+    function renderPool(nodes, gw) {
+      const palette = ['#54e2c5','#b1a2ff','#78c4ff','#ffba78','#e08eba'];
+      const segments = [], keys = [];
+      let available = 65535 - Object.keys(gw.reserved_ports).length;
+      nodes.forEach((node,i) => {
+        const color = palette[i % palette.length];
+        for (const part of node.assigned_ports.split(',')) {
+          const [first,last] = part.split('-').map(Number);
+          const lo = Math.max(1,first), hi = last || first;
+          const count = hi-lo+1;
+          if (!(count > 0)) continue;
+          available -= count - Object.keys(gw.reserved_ports).filter(p => p>=lo && p<=hi).length;
+          segments.push(`<span style="background:${color};left:${100*(lo-1)/65535}%;width:${100*count/65535}%"></span>`);
+        }
+        keys.push(`<span><i style="background:${color}"></i>${esc(node.name)} · ${esc(node.assigned_ports)}</span>`);
+      });
+      byId('pool').innerHTML = `<strong>${available.toLocaleString()} unassigned ports</strong><div class="port-track" aria-hidden="true">${segments.join('')}</div><div class="port-key">${keys.join('')}</div>`;
+    }
     function renderNodesTable(d, now) {
+      renderPool(Object.values(d.nodes), d.gateway);
       const tbody = document.getElementById('nodes-tbody');
-      const gw = d.gateway;
       const nodesArr = Object.values(d.nodes || {});
       tbody.innerHTML = nodesArr.map(n => {
         const online = (now - (n.last_seen || 0)) < 25;
         const nt = (d.node_traffic && d.node_traffic[n.id]) || { traffic_in: 0, traffic_out: 0, in_bps: 0, out_bps: 0 };
-        const cmd = `curl -sSL ${gw.install_url} | sudo bash -s -- node --server ${gw.public_ip} --token ${n.token}`;
         return `<tr>
           <td><strong>${esc(n.name)}</strong><div class="mono" style="font-size:0.75rem;color:var(--muted);">ID: ${esc(n.id)}</div></td>
           <td>
@@ -1756,10 +1664,9 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
             ↓ ${fmtBytes(nt.traffic_in)} (${fmtSpeed(nt.in_bps)})<br>
             ↑ ${fmtBytes(nt.traffic_out)} (${fmtSpeed(nt.out_bps)})
           </td>
-          <td style="min-width:290px;">
-            <div class="cmd-snippet">${esc(cmd)}</div>
-            <div style="display:flex;gap:6px;margin-top:8px;">
-              <button class="btn btn-outline btn-sm" onclick="navigator.clipboard.writeText('${esc(cmd)}');showMsg('Copied 1-command Node installer!', false)">Copy Command</button>
+          <td>
+            <div class="quick-actions">
+              <button class="btn btn-outline btn-sm" onclick="showInstall('${esc(n.id)}')">Connect</button>
               ${n.id !== 'primary' ? `<button class="btn btn-crimson btn-sm" onclick="deleteNode('${esc(n.id)}')">Revoke</button>` : ''}
             </div>
           </td>
@@ -1844,14 +1751,14 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       try {
         const body = {
           name: document.getElementById('new-node-name').value || 'Shared-Node',
-          assigned_ports: document.getElementById('new-node-ports').value,
+          assigned_ports: normalizePorts(byId('new-node-ports').value),
           auto_forward: document.getElementById('new-node-auto').value === 'true'
         };
         await api('/api/nodes', { method: 'POST', body: JSON.stringify(body) });
         document.getElementById('new-node-name').value = '';
         document.getElementById('new-node-ports').value = '';
         byId('new-preview').textContent = '';
-        showMsg('Node created & ports assigned! Copy its 1-line install command below.', false);
+        showMsg('Node created & ports assigned! Use Connect to get its install command.', false);
         await refreshDashboard();
       } catch (err) { showMsg(err.message, true); }
     }
@@ -1868,7 +1775,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     async function saveAssignment(event) {
       event.preventDefault();
       const dialog = byId('allocation');
-      const body = {node_id:dialog.dataset.node, assigned_ports:byId('allocation-spec').value};
+      const body = {node_id:dialog.dataset.node, assigned_ports:normalizePorts(byId('allocation-spec').value)};
       try {
         const result = await api('/api/nodes/assign',{method:'POST',body:JSON.stringify(body)});
         dialog.close();

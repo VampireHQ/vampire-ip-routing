@@ -124,13 +124,15 @@ All CLI port rules sync automatically with the Vampire Dashboard (`:7500`) with 
 
 Open **Port forwarding** and select the target node and protocol. Choose **Single port** to forward one public port to an optional different local port. Choose **Port range** and enter 8907 and 9987 to include both endpoints. Use **Custom list** for multiple entries such as 8907-9987,25565. Submit the form to save the forwarding rule.
 
-A forwarding rule routes traffic to a running service. It does not start that service or open a firewall. Administrators can change the allowed ports under **IPv4 Sharing & Node Allocation → Assign Ports**.
+A forwarding rule routes traffic to a running service. It does not start that service or open a firewall. Administrators can change the allowed ports under **Nodes & IPv4 → Assign Ports**.
+
+To split a shared gateway between two nodes, first edit the primary assignment to **0–32767**. Then assign **32768–65535** to the second node. Pasted typographic dashes work. The first range is saved as **1-32767** because port zero cannot be bound. The allocation bar displays both ranges and the count of unassigned usable ports.
 
 ## Custom ranges and SSH
 
 For a new installation, use this copy of `vampire.sh` on the gateway and the node. The hosted installer will only contain these changes once published.
 
-On an existing installation, back up /etc/vampire first. Run the following from the extracted project directory on each applicable Linux server. This preserves the existing state and credentials.
+On an existing installation, back up /etc/vampire first. The CLI update alone does not replace the dashboard service file. For a dashboard-only upgrade, use the two gateway commands below and refresh the browser. Run the following from the extracted project directory on each applicable Linux server. This preserves the existing state and credentials.
 
 ~~~bash
 sudo install -m 755 vampire.sh /usr/local/bin/vampire
