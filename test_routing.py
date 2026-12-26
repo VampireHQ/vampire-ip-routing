@@ -94,6 +94,55 @@ class RoutingTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 d.check_ports_live(self.state,'primary','8906')
 
+    def test_auto_ssh(self):
+        with tempfile.TemporaryDirectory() as folder, patch.multiple(d, VAMPIRE_DIR=folder,
+                STATE_FILE=folder+'/state.json', INTERNAL_KEY_FILE=folder+'/internal.key'), \
+                patch.object(agent,'NODE_ENV_FILE',folder+'/node.env'), \
+                d.ThreadedHTTPServer(('127.0.0.1',0), d.DashboardHandler) as server, socket.socket() as busy:
+            d.set_mode(self.state,'shared')
+            self.assign('32768-65535')
+            self.state['gateway']['dashboard_port'] = server.server_port
+            self.node['name'] = 'SkyEshan 2'
+            self.node['test_pages'] = [32769]
+            self.node['listening_ports'] = [{'port':32770, 'proto':'tcp'}]
+            d.op_add_rule(self.state,'primary','App','tcp','32771-32773')
+            busy.bind(('0.0.0.0',32768))
+            busy.listen()
+            d.save_state(self.state)
+            threading.Thread(target=server.serve_forever,daemon=True).start()
+            try:
+                token = self.node['token']
+                Path(agent.NODE_ENV_FILE).write_text(f"GATEWAY_IP=127.0.0.1\nTOKEN={token}\nDASHBOARD_PORT={server.server_port}\n")
+                with patch.object(agent,'offer_root_password') as prompt:
+                    with patch.object(agent,'ssh_host_keys',return_value=set()):
+                        with self.assertRaisesRegex(ValueError,'No SSH host key'):
+                            agent.setup_ssh([])
+                    self.assertFalse(any(r.get('service')=='ssh' for r in d.load_state()['rules']))
+                    with patch.object(agent,'ssh_host_keys',side_effect=[{'node'},{'other'}]), \
+                            patch.object(agent,'time') as clock:
+                        clock.monotonic.side_effect = [0,31]
+                        with self.assertRaisesRegex(ValueError,'Root password unchanged'):
+                            agent.setup_ssh([])
+                    prompt.assert_not_called()
+                    with patch.object(agent,'ssh_host_keys',return_value={'node'}):
+                        agent.setup_ssh([])
+                    prompt.assert_called_once()
+                    rules = [r for r in d.load_state()['rules'] if r.get('service')=='ssh']
+                    self.assertEqual([(r['ports'],r['local_port']) for r in rules],[('32774',22)])
+            finally:
+                server.shutdown()
+
+    def test_root_prompt(self):
+        with patch.object(agent.sys.stdin,'isatty',return_value=True), \
+                patch.object(agent.subprocess,'run') as command:
+            command.return_value.returncode = 0
+            with patch('builtins.input',return_value=''):
+                agent.offer_root_password()
+            command.assert_not_called()
+            with patch('builtins.input',return_value='yes'):
+                agent.offer_root_password()
+            command.assert_called_once_with(['passwd','root'])
+
     def test_installer(self):
         installer = Path('vampire.sh').read_text(encoding='utf8')
         for key,mod in [('DASH',d),('AGENT',agent)]:
@@ -116,12 +165,9 @@ class RoutingTests(unittest.TestCase):
                 self.assertEqual(d.run_cli(['set-mode','shared']),0)
                 ssh.bind(('127.0.0.1',0))
                 ssh.listen()
-                def banner():
-                    with ssh.accept()[0] as conn:
-                        conn.sendall(b'SSH-2.0-Test\r\n')
-                threading.Thread(target=banner,daemon=True).start()
                 local = ssh.getsockname()[1]
-                agent.setup_ssh(['8907',str(local)])
+                with patch.object(agent, 'ssh_host_keys', return_value={'test-key'}):
+                    agent.setup_ssh(['8907',str(local)])
                 data=d.internal_api_call('POST','/api/node/sync',{'token':token,'listening':[]})
                 self.assertEqual(data['proxies'][0]['localPort'],local)
                 self.assertIn('remotePort = 8907',agent.build_frpc_toml('127.0.0.1',data,token,'test'))

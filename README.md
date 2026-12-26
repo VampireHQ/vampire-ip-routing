@@ -155,7 +155,9 @@ sudo vampire admin create Second 9988-10999
 
 Assignments are inclusive. Comma-separated lists work too. A large rule above 500 usable ports forwards active listeners as they appear. Auto-forwarding follows listening services within the assignment. Ports 2244, 7500, 17400, 17500 and 20000 are reserved.
 
-On the node, use the interactive SSH command or specify public and local ports directly.
+On the node, run **sudo vampire setup ssh**. The command uses the assigned gateway IP, chooses an unused assigned public TCP port and maps it to local SSH port 22. It checks the SSH host key through the gateway before offering to change the local root password with passwd. Press Enter to keep the current password. The command leaves SSH login policy unchanged. Keep your console open until a second connection works.
+
+On an installed node the CLI includes the SSH wizard, so updating just the CLI is enough if the gateway already supports the SSH API. The wizard requires a running sync agent and ssh-keyscan from the OpenSSH client. For older installations listening only on port 24, use **sudo vampire setup ssh auto 24**. To set the public and local ports explicitly without the password prompt, use the example below.
 
 ~~~bash
 sudo vampire setup ssh 8907 22
@@ -163,7 +165,7 @@ sudo vampire setup ssh 8907 22
 ssh -p 8907 USER@GATEWAY_IP
 ~~~
 
-The CLI checks the SSH banner on localhost. The dashboard **Set up SSH** button saves a mapping without checking the local service. Allow the public TCP port through the gateway firewall. Verify access in another session. This keeps existing SSH authentication, accounts and listeners unchanged. Other explicit rules and auto-forwarding can still expose the original port. Remove old rules and review automatic forwarding if needed.
+The CLI compares the local and routed SSH host keys. The dashboard **Set up SSH** button saves a mapping without checking the local service. Allow the public TCP port through the gateway firewall. Verify access in another session. This keeps existing SSH authentication, accounts and listeners unchanged. Other explicit rules and auto-forwarding can still expose the original port. Remove old rules and review automatic forwarding if needed.
 
 ---
 

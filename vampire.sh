@@ -2937,9 +2937,8 @@ VAMPIRE_DASH_PY_EOF
   chmod +x "$VAMPIRE_DIR/dashboard/vampire_dashboard.py"
 }
 
-deploy_node_agent() {
-  mkdir -p "$VAMPIRE_DIR"
-  cat > "$VAMPIRE_DIR/vampire_node_agent.py" << 'VAMPIRE_AGENT_PY_EOF'
+emit_node_agent() {
+  cat << 'VAMPIRE_AGENT_PY_EOF'
 #!/usr/bin/env python3
 """
 Vampire Node Sync Agent
@@ -3270,9 +3269,78 @@ def sync_once(apply_reload=True, start_listeners=False):
     return data
 
 
+def ssh_candidates(node, rules):
+    """Prefer the existing SSH mapping, then unused high ports in this assignment."""
+    allowed = set()
+    for part in node["assigned_ports"].split(","):
+        lo, _, hi = part.strip().partition("-")
+        allowed.update(range(max(1, int(lo)), int(hi or lo) + 1))
+    allowed.difference_update(SKIP_PORTS)
+    allowed.difference_update(map(int, node.get("test_pages", [])))
+    allowed.difference_update(int(p["port"]) for p in node.get("listening_ports", []) if p["proto"] == "tcp")
+    previous = None
+    for rule in rules:
+        if rule["node_id"] != node["id"] or rule.get("proto") == "udp":
+            continue
+        if rule.get("service") == "ssh":
+            previous = int(rule["ports"])
+            continue
+        if not rule.get("enabled", True):
+            continue
+        # Large rules only cover active listeners, already excluded above.
+        spans = []
+        for part in rule["ports"].split(","):
+            lo, _, hi = part.partition("-")
+            spans.append((max(1, int(lo)), int(hi or lo)))
+        if sum(hi-lo+1 for lo, hi in spans) <= 500 + len(SKIP_PORTS):
+            for lo, hi in spans:
+                allowed.difference_update(range(lo, hi+1))
+    if previous in allowed:
+        yield previous
+        allowed.remove(previous)
+    for port in sorted(allowed, key=lambda p: (p < 1024, p)):
+        yield port
+
+
+def ssh_host_keys(host, port):
+    """Read public host keys for one configured endpoint without authenticating."""
+    if host.startswith("-"):
+        raise ValueError("Invalid gateway address.")
+    try:
+        result = subprocess.run(
+            ["ssh-keyscan", "-T", "3", "-p", str(port), "-t", "ed25519,ecdsa,rsa", host],
+            capture_output=True, text=True, timeout=6,
+        )
+    except FileNotFoundError as err:
+        raise ValueError("Install the OpenSSH client (ssh-keyscan) on this node first.") from err
+    except subprocess.TimeoutExpired:
+        return set()
+    return {tuple(line.split()[1:3]) for line in result.stdout.splitlines()
+            if not line.startswith("#") and len(line.split()) >= 3}
+
+
+def offer_root_password():
+    if not sys.stdin.isatty():
+        print("No interactive terminal. Root password unchanged.")
+        return
+    print("Changing the node's root password does not enable root or password login in sshd.")
+    answer = input("Set a new root password on this node? [y/N] ").strip().lower()
+    if answer in ("y", "yes"):
+        if subprocess.run(["passwd", "root"]).returncode:
+            raise ValueError("Password update failed. The SSH forwarding rule is still saved.")
+    else:
+        print("Root password unchanged.")
+
+
 def setup_ssh(args):
     if len(args) > 2:
-        raise ValueError("Usage: sudo vampire setup ssh [public-port] [local-port]")
+        raise ValueError("Usage: sudo vampire setup ssh [auto|public-port] [local-port]")
+    auto = not args or args[0] == "auto"
+    target = args[1] if len(args) > 1 else "22"
+    for value in ([target] if auto else [args[0], target]):
+        if not re.fullmatch(r"[0-9]{1,5}", value) or not 1 <= int(value) <= 65535 or int(value) in SKIP_PORTS:
+            raise ValueError("Choose a non-reserved port between 1 and 65535.")
+    local = int(target)
     env = load_env(NODE_ENV_FILE)
     gateway = env.get("GATEWAY_IP")
     if not gateway or not env.get("TOKEN"):
@@ -3283,38 +3351,58 @@ def setup_ssh(args):
         info = json.load(res)
     node = next(iter(info["nodes"].values()))
     print(f"{node['name']} • {info['gateway']['mode']} IPv4 • Allowed ports {node['assigned_ports']}")
-    raw = args[0] if args else input("Public SSH port from this assignment: ").strip()
-    target = args[1] if len(args) > 1 else "22"
-    if not args:
-        target = input("Existing local SSH port [22]: ").strip() or "22"
-    for value in (raw, target):
-        if not re.fullmatch(r"[0-9]{1,5}", value) or not 1 <= int(value) <= 65535 or int(value) in SKIP_PORTS:
-            raise ValueError("Choose a non-reserved port between 1 and 65535.")
-    public, local = int(raw), int(target)
-    try:
-        with socket.create_connection(("127.0.0.1", local), timeout=4) as conn:
-            with conn.makefile("rb") as stream:
-                banner = stream.read(4)
-            if banner != b"SSH-":
-                raise ValueError("The local service did not return an SSH banner.")
-    except OSError as err:
-        raise ValueError(f"No SSH response on 127.0.0.1:{local}. Check sshd or specify its local port.") from err
-    req = urllib.request.Request(base + "/api/ssh", headers=headers,
-                                 data=json.dumps({"public": public, "local": local}).encode())
-    with urllib.request.urlopen(req, timeout=8) as res:
-        if not json.load(res).get("ok"):
-            raise ValueError("Gateway did not confirm the SSH rule.")
-    print(f"Saved TCP {public} → 127.0.0.1:{local}. Allow a node sync cycle, then test in a second terminal.")
-    print(f"ssh -p {public} USER@{gateway}")
+    local_keys = ssh_host_keys("127.0.0.1", local)
+    if not local_keys:
+        hint = " If the previous installer moved SSH to 24, use sudo vampire setup ssh auto 24." if local == 22 else ""
+        raise ValueError(f"No SSH host key on 127.0.0.1:{local}. Check sshd.{hint} Nothing changed.")
+
+    candidates = ssh_candidates(node, info["rules"]) if auto else [int(args[0])]
+    for attempt, public in enumerate(candidates):
+        if attempt >= 32:
+            raise ValueError("32 ports were unavailable. Specify a free assigned port manually.")
+        req = urllib.request.Request(base + "/api/ssh", headers=headers,
+                                     data=json.dumps({"public": public, "local": local}).encode())
+        try:
+            with urllib.request.urlopen(req, timeout=8) as res:
+                reply = json.load(res)
+        except urllib.error.HTTPError as err:
+            if err.code == 404:
+                raise ValueError("Update the gateway dashboard first. Its SSH endpoint is missing.") from err
+            if err.code != 400:
+                raise
+            message = json.loads(err.read()).get("error", str(err))
+            if auto and ("unavailable" in message or "already uses" in message or "Another node service" in message):
+                continue
+            raise ValueError(message) from err
+        rule = reply.get("rule") or {}
+        if not reply.get("ok") or rule.get("ports") != str(public) or rule.get("local_port") != local:
+            raise ValueError("Gateway did not confirm the requested SSH mapping.")
+        break
+    else:
+        raise ValueError("No unused TCP port in this node's assignment. Free a port or request a larger range.")
+
+    print(f"Saved {gateway}:{public} → 127.0.0.1:{local}. Waiting for the tunnel...", flush=True)
+    deadline = time.monotonic() + 30
+    while True:
+        remote_keys = ssh_host_keys(gateway, public)
+        if local_keys.intersection(remote_keys):
+            break
+        if time.monotonic() >= deadline:
+            raise ValueError(f"Rule saved but could not verify this node at {gateway}:{public}. "
+                             "Check the agent, tunnel and gateway firewall. Root password unchanged.")
+        time.sleep(2)
+    print(f"SSH host key verified. Test in a second terminal: ssh -p {public} USER@{gateway}")
+    if auto:
+        print(f"If root SSH login is allowed: ssh -p {public} root@{gateway}")
+        offer_root_password()
 
 
 def main():
-    signal.signal(signal.SIGTERM, lambda *_: os._exit(0))
-    signal.signal(signal.SIGINT, lambda *_: os._exit(0))
-
     if sys.argv[1:2] == ["--ssh"]:
         try:
             return setup_ssh(sys.argv[2:])
+        except KeyboardInterrupt:
+            sys.exit("SSH setup interrupted.")
         except urllib.error.HTTPError as err:
             try:
                 sys.exit(json.loads(err.read()).get("error", str(err)))
@@ -3322,6 +3410,9 @@ def main():
                 sys.exit(str(err))
         except (OSError, ValueError, EOFError) as err:
             sys.exit(str(err))
+
+    signal.signal(signal.SIGTERM, lambda *_: os._exit(0))
+    signal.signal(signal.SIGINT, lambda *_: os._exit(0))
 
     if "--once" in sys.argv:
         try:
@@ -3357,6 +3448,11 @@ def main():
 if __name__ == "__main__":
     main()
 VAMPIRE_AGENT_PY_EOF
+}
+
+deploy_node_agent() {
+  mkdir -p "$VAMPIRE_DIR"
+  emit_node_agent > "$VAMPIRE_DIR/vampire_node_agent.py"
   chmod +x "$VAMPIRE_DIR/vampire_node_agent.py"
 }
 
@@ -4022,7 +4118,9 @@ setup_ssh() {
     log_error "Run SSH setup on a Vampire node. Gateway admins can also use Set up SSH in the dashboard."
     return 1
   fi
-  python3 "$VAMPIRE_DIR/vampire_node_agent.py" --ssh "$@"
+  # Use this CLI's SSH wizard even if the installed background agent is older.
+  # Process substitution keeps stdin attached to the user's terminal for passwd.
+  python3 <(emit_node_agent) --ssh "$@"
 }
 
 # ==============================================================================
@@ -4393,7 +4491,7 @@ case "$CMD" in
     echo -e "    ${CYAN}sudo vampire add 0-65535 [tcp|udp|both]${NC}      Forward 0-Max ALL ports (excludes 2244, 7500 & 20000)"
     echo -e "    ${CYAN}sudo vampire add <port|range> [tcp|udp|both]${NC} Forward custom TCP/UDP port or range"
     echo -e "    ${CYAN}sudo vampire remove <port|all>${NC}               Remove a port forward rule"
-    echo -e "    ${CYAN}sudo vampire setup ssh${NC}                       Forward SSH [public-port] [local-port, default 22]"
+    echo -e "    ${CYAN}sudo vampire setup ssh${NC}                       Auto-select public TCP port → SSH 22 [auto|public-port] [local-port]"
     echo ""
     echo -e "  ${BOLD}24/7 & Monitoring:${NC}"
     echo -e "    ${CYAN}sudo vampire 247${NC}                             Auto-config 24/7 uptime & SSH disconnect shield"

@@ -367,9 +367,9 @@
 
     <!-- SSH forwarding -->
     <div class="card">
-      <div class="card-title"><span class="icon">🔑</span> Choose your SSH port</div>
+      <div class="card-title"><span class="icon">🔑</span> Automatic SSH forwarding</div>
       <p class="step-desc">
-        Pick a public port from your node’s assignment, such as <strong>8907</strong> from <code>8907-9987</code>. Forward it to your existing local SSH service, usually port 22. Your login settings stay unchanged.
+        Vampire selects an available public TCP port from your assignment and forwards it to local port 22. After verifying the SSH host key, it offers to change the local root password.
       </p>
 
       <div class="cmd-box">
@@ -437,7 +437,7 @@
             <span class="cmd-code">sudo vampire setup ssh</span>
             <button class="copy-btn" onclick="copyText('sudo vampire setup ssh', this)">Copy</button>
           </div>
-          <span class="cmd-item-desc">Choose an assigned public port for your existing SSH service</span>
+          <span class="cmd-item-desc">Automatically forward an assigned public port to SSH on port 22</span>
         </div>
         <div class="cmd-item">
           <div class="cmd-item-header">
