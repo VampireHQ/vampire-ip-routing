@@ -334,8 +334,8 @@
       <div class="card-title"><span class="icon">🚀</span> 1-Command Installation</div>
 
       <!-- Step 1 -->
-      <div class="step-label">Step 1 &mdash; Gateway Setup (Prompts for Dashboard Login + Dedicated or Shared IPv4)</div>
-      <p class="step-desc">Run on your Gateway server to set your custom Dashboard username/password and choose <strong>Dedicated IPv4</strong> or <strong>Shared IPv4</strong>:</p>
+      <div class="step-label">Step 1 &mdash; Gateway Setup (Prompts for Dashboard Login + Dedicated, Shared or Reseller IPv4)</div>
+      <p class="step-desc">Run on your Gateway server to set your custom Dashboard username/password and choose <strong>Dedicated IPv4</strong>, <strong>Shared IPv4</strong> or <strong>Hosting Shared Reseller</strong>. Option 3 lets providers divide a port pool across VPSs through the dashboard or <a href="https://github.com/VampireHQ/vampire-ip-routing/blob/main/API.md">provisioning API</a>.</p>
       <div class="cmd-box">
         <span class="cmd-text" id="cmd-gateway">curl -sSL https://iproute.vampirenodes.in | sudo bash -s -- gateway</span>
         <button class="copy-btn" onclick="copyCode('cmd-gateway', this)">Copy</button>

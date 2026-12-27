@@ -173,6 +173,7 @@ import hashlib
 import hmac
 import http.cookies
 import json
+import ipaddress
 import os
 import re
 import secrets
@@ -414,6 +415,8 @@ def default_state():
             }
         },
         "rules": [],
+        "resellers": {},
+        "api_keys": {},
     }
 
 
@@ -429,6 +432,8 @@ def load_state():
                 st = json.load(f)
             # Only retire the installer-created page. Keep user rules on 8080.
             st["rules"] = [r for r in st["rules"] if r.get("id") != "rule-success-8080"]
+            st.setdefault("resellers", {})
+            st.setdefault("api_keys", {})
             st["gateway"].pop("success_port", None)
             return st
         except (OSError, ValueError) as err:
@@ -449,7 +454,7 @@ def save_state(state):
 
 
 def find_node_by_token(state, token):
-    if not token:
+    if not isinstance(token,str) or not token or not token.isascii():
         return None
     for node in state.get("nodes", {}).values():
         if hmac.compare_digest(str(node.get("token", "")), str(token)):
@@ -783,7 +788,10 @@ tr:hover td { background:#142130 }
 .port-key { gap:8px 20px; font-size:13px; color:#c8d6e6 }
 .port-key span { overflow-wrap:anywhere }
 .port-key i { display:inline-block; width:9px; height:9px; border-radius:3px; margin-right:6px }
-#new-node-form { border-top:1px solid var(--border); margin-top:20px; padding-top:18px }
+.resource-row { display:flex; gap:14px; align-items:center; justify-content:space-between; flex-wrap:wrap; border-top:1px solid var(--border); padding:14px 0 }
+.resource-row>div { overflow-wrap:anywhere; min-width:0 }
+#key-list { margin-top:18px }
+#node-create-card.hidden { display:none!important }
 #new-node-form h2 { margin-bottom:14px }
 @media(max-width:1100px) {
  .sidebar { position:static; width:auto; padding:0; background:none; border:0; overflow:visible; margin-bottom:24px }
@@ -827,7 +835,7 @@ tr:hover td { background:#142130 }
       </div>
       <div class="auth-tabs">
         <button class="auth-tab active" id="tab-admin-login" onclick="setAuthMode('admin')">Hosting Admin</button>
-        <button class="auth-tab" id="tab-node-login" onclick="setAuthMode('node')">Node Token</button>
+        <button class="auth-tab" id="tab-node-login" onclick="setAuthMode('node')">Node / Reseller</button>
       </div>
       <div id="login-err" class="alert-msg"></div>
       <form onsubmit="doLogin(event)">
@@ -843,8 +851,8 @@ tr:hover td { background:#142130 }
         </div>
         <div id="node-login-fields" class="hidden">
           <div class="field" style="margin-bottom:18px;">
-            <label>Node Secret Token</label>
-            <input type="password" id="login-token" class="mono-input" placeholder="Paste your Node Token">
+            <label>Node token or reseller key</label>
+            <input type="password" id="login-token" class="mono-input" placeholder="Paste access token">
           </div>
         </div>
         <button type="submit" class="btn" style="width:100%; padding:12px;">Sign In to Vampire Dashboard</button>
@@ -1127,26 +1135,53 @@ tr:hover td { background:#142130 }
             <div>
               <div class="card-title">IPv4 allocation</div>
               <div style="font-size:0.84rem; color:var(--muted); margin-top:3px;">
-                Use shared mode for multiple nodes. Each node needs its own port range.
+                <span id="pool-help">Each VPS needs its own port range.</span>
               </div>
             </div>
-            <div style="display:flex; gap:8px;">
+            <div class="quick-actions" id="mode-picker">
               <button class="btn btn-outline btn-sm" id="btn-mode-dedicated" onclick="setGatewayMode('dedicated')">Dedicated IPv4</button>
               <button class="btn btn-outline btn-sm" id="btn-mode-shared" onclick="setGatewayMode('shared')">Shared IPv4</button>
+              <button class="btn btn-outline btn-sm" id="btn-mode-reseller" onclick="setGatewayMode('reseller')">Hosting Shared Reseller</button>
             </div>
           </div>
 
           <div id="pool"></div>
-          <p class="hint" style="margin-top:12px">A range starting at 0 begins at port 1. Protected ports are skipped. Example split: 0–32767 and 32768–65535.</p>
+          <p class="hint" style="margin-top:12px">Protected ports are skipped. Narrow the primary assignment first if all ports are in use.</p>
+        </div>
+
+        <section class="card hidden" id="reseller-control">
+          <div class="card-header">
+            <div><div class="card-title">Reseller pools</div>
+            <p class="hint">Reserve ports for each hosting provider. Its key works in the dashboard and API.</p></div>
+            <button class="btn btn-sm" onclick="editReseller()">+ New reseller</button>
+          </div>
+          <div id="pool-list"></div>
+        </section>
+        <div class="card" id="node-create-card">
           <form id="new-node-form" onsubmit="createNode(event)">
-            <h2>Add a node</h2>
+            <h2>Add a VPS</h2>
+            <div class="form-grid" style="margin-bottom:14px">
+              <div class="field hidden" id="node-owner-field">
+                <label for="node-owner">Allocate from</label><select id="node-owner"></select>
+              </div>
+              <div class="field">
+                <label for="allocation-kind">Port selection</label>
+                <select id="allocation-kind" onchange="selectPortMethod()">
+                  <option value="manual">Choose a range</option><option value="auto">Find a free block</option>
+                </select>
+              </div>
+            </div>
             <div id="new-preview" class="preview" aria-live="polite"></div>
             <div class="form-grid">
               <div class="field">
                 <label>Node name</label>
                 <input type="text" id="new-node-name" placeholder="e.g. Customer-MC-01">
               </div>
-              <div class="field">
+              <div class="field hidden" id="count-wrap">
+                <label for="port-count">Number of ports</label>
+                <input type="number" id="port-count" min="1" max="65535" value="10" disabled required>
+              </div>
+              <div class="field" id="range-wrap">
                 <label>Assigned ports (TCP &amp; UDP)</label>
                 <input type="text" id="new-node-ports" class="mono-input" placeholder="8907-9987, 25565" required oninput="preview(this.value, 'new-preview')">
               </div>
@@ -1158,7 +1193,7 @@ tr:hover td { background:#142130 }
                 </select>
               </div>
               <div class="field">
-                <button type="submit" class="btn btn-green">Create node</button>
+                <button type="submit" class="btn btn-green">Create VPS</button>
               </div>
             </div>
           </form>
@@ -1188,6 +1223,16 @@ tr:hover td { background:#142130 }
 
       <!-- TAB 3: SETTINGS (ADMIN) -->
       <div id="panel-settings" class="hidden">
+        <section class="card">
+          <div class="card-header"><div><h2>Provisioning API keys</h2>
+          <p class="hint">Admin keys manage all reseller pools, nodes and rules. Give customers their own reseller key instead.</p></div></div>
+          <form class="form-grid" onsubmit="createKey(event)">
+            <div class="field"><label for="key-name">Key name</label><input id="key-name" maxlength="48" required placeholder="Billing panel"></div>
+            <button class="btn">Generate API key</button>
+          </form>
+          <div id="key-list"></div>
+          <p class="hint" style="margin-top:16px">Use HTTPS or a private connection. Send <code>Authorization: Bearer &lt;key&gt;</code> with <code>GET /api/overview</code> or <code>POST /api/nodes</code>.</p>
+        </section>
         <div class="card" style="max-width:560px;">
           <div class="card-header">
             <div class="card-title">Dashboard login</div>
@@ -1208,6 +1253,22 @@ tr:hover td { background:#142130 }
     </div>
   </div>
 
+  <dialog class="port-dialog" id="reseller-edit" aria-labelledby="rs-title">
+    <form onsubmit="saveReseller(event)">
+      <h2 id="rs-title">New reseller</h2>
+      <div class="field"><label for="rs-name">Hosting provider</label><input id="rs-name" required maxlength="48" placeholder="North Hosting"></div>
+      <div class="field"><label for="rs-ports">Reserved ports</label><input id="rs-ports" required placeholder="40000-44999" oninput="preview(this.value,'rs-preview')"></div>
+      <p class="hint">Only this reseller can allocate VPS ports inside this pool. Admins can manage it on their behalf.</p>
+      <div class="preview" id="rs-preview" role="status"></div>
+      <div class="quick-actions"><button class="btn btn-outline" type="button" onclick="byId('reseller-edit').close()">Cancel</button><button class="btn">Save pool</button></div>
+    </form>
+  </dialog>
+  <dialog class="port-dialog" id="secret-dialog" aria-labelledby="secret-title" onclose="byId('secret-value').value=''">
+    <h2 id="secret-title"></h2>
+    <p class="hint">Save this key now. It will only be displayed once. Use a protected connection and store the key privately.</p>
+    <input id="secret-value" class="mono" readonly onclick="this.select()" style="margin:15px 0">
+    <div class="quick-actions"><button class="btn btn-outline" onclick="byId('secret-dialog').close()">Done</button><button class="btn" onclick="copyKey(this)" id="copy-key">Copy key</button></div>
+  </dialog>
   <dialog class="port-dialog" id="install" aria-label="Connect node">
     <h2>Connect node</h2>
     <p class="hint">Run on the node. This command contains its private token.</p>
@@ -1251,6 +1312,7 @@ tr:hover td { background:#142130 }
   <script>
     let authMode = 'admin';
     let appData = null;
+    const scopedHistory = [];
     let pollTimer = null;
 
     function fmtBytes(b) {
@@ -1408,7 +1470,16 @@ tr:hover td { background:#142130 }
 
     function showLogin() {
       byId('install-text').textContent = '';
+      for (const id of ['pool-list','key-list','node-owner','pool','nodes-tbody','rules-tbody']) byId(id).replaceChildren();
+      byId('set-user').value = byId('set-pass').value = '';
+      byId('rule-node').dataset.signature = byId('checker-node').dataset.signature = '';
+      byId('rule-node').replaceChildren();
+      byId('checker-node').replaceChildren();
+      document.querySelectorAll('#app-view tbody').forEach(el=>el.replaceChildren());
+      byId('poly-in').setAttribute('points','');
+      byId('poly-out').setAttribute('points','');
       appData = null;
+      scopedHistory.length = 0;
       document.querySelectorAll('dialog[open]').forEach(dialog => dialog.close());
       switchTab('ports');
       if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
@@ -1425,6 +1496,7 @@ tr:hover td { background:#142130 }
           ? { mode: 'admin', username: document.getElementById('login-user').value, password: document.getElementById('login-pass').value }
           : { mode: 'node', token: document.getElementById('login-token').value };
         await api('/api/login', { method: 'POST', body: JSON.stringify(body) });
+        byId('login-token').value = byId('login-pass').value = '';
         document.getElementById('login-view').classList.add('hidden');
         document.getElementById('app-view').classList.remove('hidden');
         await refreshDashboard();
@@ -1441,6 +1513,10 @@ tr:hover td { background:#142130 }
     }
 
     function switchTab(tab) {
+      if (appData?.role === 'reseller' && !Object.keys(appData.nodes).length && tab !== 'nodes') {
+        showMsg('Create a VPS allocation first.',true);
+        return;
+      }
       byId('page-title').textContent = byId('nav-'+tab).textContent;
       ['ports', 'checker', 'nodes', 'settings'].forEach(t => {
         document.getElementById('nav-' + t).classList.toggle('active', t === tab);
@@ -1465,15 +1541,23 @@ tr:hover td { background:#142130 }
       const gw = d.gateway;
       const tr = d.traffic;
       const isAdmin = d.role === 'admin';
+      const manager = isAdmin || d.role === 'reseller';
+      const accounts = Object.values(d.resellers || {});
+      const account = d.resellers?.[d.reseller_id];
+      byId('mode-picker').classList.toggle('hidden',!isAdmin);
+      byId('reseller-control').classList.toggle('hidden',!isAdmin || gw.mode !== 'reseller');
+      byId('node-owner-field').classList.toggle('hidden',!isAdmin || gw.mode !== 'reseller');
+      byId('pool-help').textContent = account ? account.name + ' · Your pool ' + account.assigned_ports :
+        gw.mode === 'reseller' ? 'Reserve a pool for each reseller, then allocate VPS ports inside it.' : 'Each VPS needs its own port range.';
 
-      document.getElementById('nav-nodes').classList.toggle('hidden', !isAdmin);
+      document.getElementById('nav-nodes').classList.toggle('hidden', !manager);
       document.getElementById('nav-settings').classList.toggle('hidden', !isAdmin);
-      document.getElementById('rule-node-wrap').classList.toggle('hidden', !isAdmin);
-      document.getElementById('checker-node-wrap').classList.toggle('hidden', !isAdmin);
+      document.getElementById('rule-node-wrap').classList.toggle('hidden', !manager);
+      document.getElementById('checker-node-wrap').classList.toggle('hidden', !manager);
 
       document.getElementById('ip-badge').textContent = 'Gateway  /  ' + gw.public_ip;
       const mBadge = document.getElementById('mode-badge');
-      mBadge.textContent = gw.mode === 'shared' ? 'Shared IPv4' : 'Dedicated IPv4';
+      mBadge.textContent = gw.mode === 'reseller' ? 'Hosting Shared Reseller' : gw.mode === 'shared' ? 'Shared IPv4' : 'Dedicated IPv4';
       const eBadge = document.getElementById('engine-badge');
       eBadge.className = 'badge ' + (tr.frps_online ? 'badge-green' : 'badge-red');
       eBadge.innerHTML = '<span class="dot"></span>' + (tr.frps_online ? 'Tunnel online' : 'Tunnel offline');
@@ -1504,12 +1588,17 @@ tr:hover td { background:#142130 }
         }
       });
       showAssignment();
-      byId('new-node-form').classList.toggle('hidden',gw.mode !== 'shared');
+      byId('node-create-card').classList.toggle('hidden',!manager || gw.mode === 'dedicated');
+      if (account && !nodesArr.length && byId('panel-nodes').classList.contains('hidden')) switchTab('nodes');
       renderTestPagesTable(d);
       byId('assigned-summary').textContent = 'Rules follow current node assignments.';
 
       // Render Bandwidth Chart
-      const hist = tr.history || [];
+      if (!isAdmin) {
+        scopedHistory.push({in_bps:tr.in_bps, out_bps:tr.out_bps});
+        if (scopedHistory.length > 60) scopedHistory.shift();
+      }
+      const hist = isAdmin ? (tr.history || []) : scopedHistory;
       if (hist.length > 1) {
         const maxVal = Math.max(1024, ...hist.map(h => Math.max(h.in_bps, h.out_bps)));
         const ptsIn = hist.map((h, idx) => {
@@ -1558,8 +1647,15 @@ tr:hover td { background:#142130 }
         document.getElementById('btn-mode-shared').className = 'btn btn-sm ' + (gw.mode === 'shared' ? 'btn-green' : 'btn-outline');
         const setUser = document.getElementById('set-user');
         if (!setUser.value) setUser.value = gw.admin_user || 'admin';
-        renderNodesTable(d, now);
+        byId('btn-mode-reseller').className = 'btn btn-sm ' + (gw.mode === 'reseller' ? 'btn-green' : 'btn-outline');
+        renderAccess(accounts,d);
+      } else {
+        byId('pool-list').replaceChildren();
+        byId('key-list').replaceChildren();
+        byId('node-owner').replaceChildren();
       }
+      if (manager) renderNodesTable(d,now);
+      else byId('nodes-tbody').replaceChildren();
     }
 
     function renderTrafficTable() {
@@ -1606,10 +1702,96 @@ tr:hover td { background:#142130 }
         btn.textContent = 'Selected · Copy manually';
       }
     }
+    function selectPortMethod() {
+      const auto = byId('allocation-kind').value === 'auto';
+      byId('range-wrap').classList.toggle('hidden',auto);
+      byId('new-node-ports').disabled = auto;
+      byId('count-wrap').classList.toggle('hidden',!auto);
+      byId('port-count').disabled = !auto;
+      byId('new-preview').textContent = '';
+    }
+    function portTotal(spec) {
+      return spec.split(',').reduce((count,part)=>{
+        const [a,b] = part.split('-').map(Number);
+        const lo = Math.max(1,a), hi = b || a;
+        return count+hi-lo+1-Object.keys(appData.gateway.reserved_ports).filter(p=>p>=lo && p<=hi).length;
+      },0);
+    }
+    function renderAccess(accounts,d) {
+      const owner = byId('node-owner');
+      const options = [['','Gateway ports'],...accounts.map(a=>[a.id,a.name+' · '+a.assigned_ports])];
+      if (JSON.stringify(options)!==owner.dataset.options || !owner.options.length) {
+        const prev = owner.value;
+        owner.replaceChildren(...options.map(([id,name])=>new Option(name,id)));
+        if (d.resellers?.[prev]) owner.value=prev;
+        owner.dataset.options=JSON.stringify(options);
+      }
+      byId('pool-list').innerHTML = accounts.map(a=>{
+        const children = Object.values(d.nodes).filter(n=>n.reseller_id===a.id);
+        const free = portTotal(a.assigned_ports)-children.reduce((s,n)=>s+portTotal(n.assigned_ports),0);
+        return `<div class="resource-row"><div><strong>${esc(a.name)}</strong> · <code>${esc(a.assigned_ports)}</code>
+          <div class="hint">${children.length} VPS · ${free.toLocaleString()} free ports · ${esc(a.id)}</div></div>
+          <div class="quick-actions"><button class="btn btn-outline btn-sm" onclick="editReseller('${a.id}')">Edit pool</button>
+          <button class="btn btn-outline btn-sm" onclick="accessAction('resellers/rotate','${a.id}')">Rotate key</button>
+          <button class="btn btn-crimson btn-sm" onclick="accessAction('resellers/delete','${a.id}')">Delete</button></div></div>`;
+      }).join('') || '<p class="hint">No pools yet. Create one to give a hosting provider access.</p>';
+      byId('key-list').innerHTML=(d.api_keys||[]).map(k=>`<div class="resource-row"><div><strong>${esc(k.name)}</strong><div class="hint">${esc(k.id)}</div></div><button class="btn btn-crimson btn-sm" onclick="accessAction('keys/delete','${k.id}')">Revoke</button></div>`).join('');
+    }
+    function editReseller(id='') {
+      const account=appData.resellers?.[id];
+      byId('reseller-edit').dataset.id=id;
+      byId('rs-title').textContent=id?'Edit pool':'New reseller';
+      byId('rs-name').value=account?.name||'';
+      byId('rs-name').disabled=!!id;
+      byId('rs-ports').value=account?.assigned_ports||'';
+      preview(byId('rs-ports').value,'rs-preview');
+      byId('reseller-edit').showModal();
+    }
+    const postAccess = (path,data)=>api('/api/'+path,{method:'POST',body:JSON.stringify(data)});
+    function showKey(result) {
+      byId('secret-title').textContent=result.reseller?'Reseller access key':'Admin API key';
+      byId('secret-value').value=result.api_key;
+      byId('copy-key').textContent='Copy key';
+      byId('secret-dialog').showModal();
+    }
+    async function copyKey(btn) {
+      const input=byId('secret-value');
+      input.select();
+      try { await navigator.clipboard.writeText(input.value); btn.textContent='Copied'; }
+      catch { btn.textContent='Selected · Copy manually'; }
+    }
+    async function saveReseller(e) {
+      e.preventDefault();
+      const dialog=byId('reseller-edit'), id=dialog.dataset.id;
+      try {
+        const result=await postAccess(id?'resellers/assign':'resellers',{name:byId('rs-name').value,reseller_id:id,assigned_ports:normalizePorts(byId('rs-ports').value)});
+        dialog.close();
+        if(result.api_key) showKey(result);
+        await refreshDashboard();
+      } catch(err) { byId('rs-preview').className='preview invalid'; byId('rs-preview').textContent=err.message; }
+    }
+    async function createKey(e) {
+      e.preventDefault();
+      try {
+        showKey(await postAccess('keys',{name:byId('key-name').value}));
+        byId('key-name').value='';
+        await refreshDashboard();
+      } catch(err) { showMsg(err.message,true); }
+    }
+    async function accessAction(path,id) {
+      const action=path==='keys/delete'?'Revoke admin API key':path==='resellers/rotate'?'Invalidate this reseller key and all its sessions, then issue a new key for':'Delete reseller';
+      if(!confirm(action+' '+id+'?')) return;
+      try {
+        const result=await postAccess(path,path==='keys/delete'?{id}:{reseller_id:id});
+        if(result.api_key) showKey(result);
+        await refreshDashboard();
+      } catch(err) { showMsg(err.message,true); }
+    }
     function renderPool(nodes, gw) {
       const palette = ['#54e2c5','#b1a2ff','#78c4ff','#ffba78','#e08eba'];
       const segments = [], keys = [];
-      let available = 65535 - Object.keys(gw.reserved_ports).length;
+      const account = appData.resellers?.[appData.reseller_id];
+      let available = account ? portTotal(account.assigned_ports) : 65535 - Object.keys(gw.reserved_ports).length;
       nodes.forEach((node,i) => {
         const color = palette[i % palette.length];
         for (const part of node.assigned_ports.split(',')) {
@@ -1625,14 +1807,16 @@ tr:hover td { background:#142130 }
       byId('pool').innerHTML = `<strong>${available.toLocaleString()} unassigned ports</strong><div class="port-track" aria-hidden="true">${segments.join('')}</div><div class="port-key">${keys.join('')}</div>`;
     }
     function renderNodesTable(d, now) {
-      renderPool(Object.values(d.nodes), d.gateway);
+      const topLevel = d.reseller_id ? Object.values(d.nodes) :
+        [...Object.values(d.nodes).filter(n=>!n.reseller_id), ...Object.values(d.resellers||{})];
+      renderPool(topLevel, d.gateway);
       const tbody = document.getElementById('nodes-tbody');
       const nodesArr = Object.values(d.nodes || {});
       tbody.innerHTML = nodesArr.map(n => {
         const online = (now - (n.last_seen || 0)) < 25;
         const nt = (d.node_traffic && d.node_traffic[n.id]) || { traffic_in: 0, traffic_out: 0, in_bps: 0, out_bps: 0 };
         return `<tr>
-          <td><strong>${esc(n.name)}</strong><div class="mono" style="font-size:0.75rem;color:var(--muted);">ID: ${esc(n.id)}</div></td>
+          <td><strong>${esc(n.name)}</strong><br>${esc(d.resellers?.[n.reseller_id]?.name || '')}<div class="mono" style="font-size:0.75rem;color:var(--muted);">ID: ${esc(n.id)}</div></td>
           <td>
             <span class="badge ${online ? 'badge-green' : 'badge-red'}">${online ? 'Connected' : 'Waiting'}</span>
             <div style="font-size:0.78rem;color:var(--muted);margin-top:4px;">${esc(n.hostname || n.client_ip || 'No heartbeat yet')}</div>
@@ -1727,7 +1911,7 @@ tr:hover td { background:#142130 }
     async function setGatewayMode(mode) {
       try {
         await api('/api/gateway/mode', { method: 'POST', body: JSON.stringify({ mode }) });
-        showMsg('Gateway switched to ' + (mode === 'shared' ? 'Shared IPv4' : 'Dedicated IPv4') + ' mode!', false);
+        showMsg('Gateway switched to ' + (mode === 'reseller' ? 'Hosting Shared Reseller' : mode === 'shared' ? 'Shared IPv4' : 'Dedicated IPv4') + ' mode!', false);
         await refreshDashboard();
       } catch (err) { showMsg(err.message, true); }
     }
@@ -1740,11 +1924,16 @@ tr:hover td { background:#142130 }
           assigned_ports: normalizePorts(byId('new-node-ports').value),
           auto_forward: document.getElementById('new-node-auto').value === 'true'
         };
-        await api('/api/nodes', { method: 'POST', body: JSON.stringify(body) });
+        if (byId('allocation-kind').value === 'auto') {
+          delete body.assigned_ports;
+          body.port_count = byId('port-count').valueAsNumber;
+        }
+        if (appData.role === 'admin' && byId('node-owner').value) body.reseller_id = byId('node-owner').value;
+        const created = await api('/api/nodes', { method: 'POST', body: JSON.stringify(body) });
         document.getElementById('new-node-name').value = '';
         document.getElementById('new-node-ports').value = '';
         byId('new-preview').textContent = '';
-        showMsg('Node created & ports assigned! Use Connect to get its install command.', false);
+        showMsg('VPS assigned ' + created.public_ip + ' · ' + created.node.assigned_ports + '. Select Connect for the installer.',false);
         await refreshDashboard();
       } catch (err) { showMsg(err.message, true); }
     }
@@ -1964,8 +2153,10 @@ def validate_assignment(node, ranges):
 
 
 def set_mode(state, mode):
-    if mode not in ("shared", "dedicated"):
-        raise ValueError("Choose shared or dedicated.")
+    if mode not in ("shared", "dedicated", "reseller"):
+        raise ValueError("Choose dedicated, shared or reseller.")
+    if mode != "reseller" and state["resellers"]:
+        raise ValueError("Remove reseller pools before leaving reseller mode.")
     if mode == "dedicated" and len(state["nodes"]) > 1:
         raise ValueError("Dedicated mode requires a single node. Remove extra nodes first.")
     # Keep existing limits across mode switches, including custom dedicated ranges.
@@ -2039,6 +2230,10 @@ def op_add_rule(state, node_id, name, proto, ports_spec, local_ip="127.0.0.1", l
         for r in state["rules"]
     ):
         raise ValueError("This TCP port has an SSH mapping. Edit it using Set up SSH.")
+    local_ip = (local_ip or "127.0.0.1").strip()
+    if not re.fullmatch(r"[a-fA-F0-9:.]+",local_ip):
+        raise ValueError("Enter a valid local IP address.")
+    local_ip = str(ipaddress.ip_address(local_ip))
     rule = {
         "id": "rule-" + secrets.token_hex(5),
         "node_id": node_id,
@@ -2064,8 +2259,119 @@ def op_add_rule(state, node_id, name, proto, ports_spec, local_ip="127.0.0.1", l
     return rule, msg
 
 
-def checked_assignment(state, node_id, spec):
-    ranges, _, is_all = parse_port_ranges(spec)
+def public_record(item):
+    return {k: v for k, v in item.items() if k != "digest"}
+
+
+def issue_key(item):
+    key = item["id"] + "." + secrets.token_urlsafe(32)
+    item["digest"] = hashlib.sha256(key.encode()).hexdigest()
+    return key
+
+
+def access_session(state, token):
+    if not isinstance(token, str) or not token.isascii():
+        return None
+    key_id = token.partition(".")[0]
+    item = state["api_keys"].get(key_id) or state["resellers"].get(key_id)
+    if not item or not hmac.compare_digest(item["digest"], hashlib.sha256(token.encode()).hexdigest()):
+        return None
+    role = "reseller" if key_id in state["resellers"] else "admin"
+    return {"role":role, "key_id":key_id, "digest":item["digest"]}
+
+
+def session_valid(state, sess):
+    if sess["role"] == "node":
+        return sess.get("node_id") in state["nodes"]
+    if "key_id" not in sess:
+        return sess["role"] == "admin"
+    reseller = sess["role"] == "reseller"
+    item = state["resellers" if reseller else "api_keys"].get(sess["key_id"])
+    return bool(item and item["digest"] == sess["digest"] and
+                (not reseller or state["gateway"]["mode"] == "reseller"))
+
+
+def format_ranges(ranges):
+    return "0-65535" if ranges == [(1, 65535)] else ",".join(
+        f"{lo}-{hi}" if lo != hi else str(lo) for lo, hi in ranges)
+
+
+def reseller_operation(state, action, body):
+    if state["gateway"]["mode"] != "reseller":
+        raise ValueError("Select Hosting Shared Reseller mode first.")
+    accounts = state["resellers"]
+    creating = action == "create"
+    rid = "rs_" + secrets.token_hex(10) if creating else body.get("reseller_id")
+    if creating:
+        name = (body.get("name") or "").strip()[:48]
+        if not name:
+            raise ValueError("A reseller name is required.")
+        item = {"id":rid, "name":name}
+    else:
+        if rid not in accounts:
+            raise ValueError("Unknown reseller.")
+        item = accounts[rid]
+    children = [n for n in state["nodes"].values() if n.get("reseller_id") == rid]
+    if action == "delete":
+        if children:
+            raise ValueError("Delete this reseller's VPS allocations first.")
+        del accounts[rid]
+        return {"ok":True}
+    if action in ("create","assign"):
+        ranges, _, _ = parse_port_ranges(body.get("assigned_ports"))
+        candidate = {"name":item["name"],"assigned_ports":format_ranges(ranges)}
+        for other in accounts.values():
+            if other["id"] != rid and ranges_overlap(ranges, parse_port_ranges(other["assigned_ports"])[0]):
+                raise ValueError(f"Pool overlaps {other['name']}. Choose a free range.")
+        for node in state["nodes"].values():
+            current = parse_port_ranges(node["assigned_ports"])[0]
+            if node.get("reseller_id") == rid:
+                validate_assignment(candidate, current)
+            elif not node.get("reseller_id") and ranges_overlap(ranges,current):
+                raise ValueError(f"Pool overlaps {node['name']}. Narrow its assignment first.")
+        item["assigned_ports"] = candidate["assigned_ports"]
+        accounts[rid] = item
+    result = {"ok":True, "reseller":public_record(item)}
+    if action in ("create","rotate"):
+        result["api_key"] = issue_key(item)
+    return result
+
+
+def available_ports(state, owner=None):
+    allowed = parse_port_ranges(state["resellers"][owner]["assigned_ports"])[0] if owner else [(1,65535)]
+    free = {p for lo,hi in allowed for p in range(lo,hi+1)} - RESERVED_PORTS.keys()
+    used = [n for n in state["nodes"].values() if n.get("reseller_id") == owner]
+    if not owner:
+        used.extend(state["resellers"].values())
+    for item in used:
+        for lo,hi in parse_port_ranges(item["assigned_ports"])[0]:
+            free.difference_update(range(lo,hi+1))
+    return free
+
+
+def allocate_block(state, owner, count):
+    if type(count) is not int or not 1 <= count <= 65535:
+        raise ValueError("port_count must be a positive integer up to 65535.")
+    free = available_ports(state, owner)
+    start = 1
+    for port in range(1,65536):
+        if port not in free:
+            start = port + 1
+        elif port-start+1 == count:
+            return format_ranges([(start,port)])
+    raise ValueError("No contiguous block of that size is free.")
+
+
+def checked_assignment(state, node_id, spec, owner=None):
+    ranges, _, _ = parse_port_ranges(spec)
+    if owner:
+        if state["gateway"]["mode"] != "reseller" or owner not in state["resellers"]:
+            raise ValueError("Unknown reseller pool.")
+        validate_assignment(state["resellers"][owner], ranges)
+    else:
+        for account in state["resellers"].values():
+            if ranges_overlap(ranges,parse_port_ranges(account["assigned_ports"])[0]):
+                raise ValueError(f"Ports reserved for {account['name']}.")
     for other_id, other in state["nodes"].items():
         if other_id == node_id:
             continue
@@ -2073,19 +2379,20 @@ def checked_assignment(state, node_id, spec):
         overlap = ranges_overlap(ranges, other_ranges)
         if overlap:
             raise ValueError(f"Port {overlap[0]} belongs to {other['name']} ({other_id}). Narrow that assignment first.")
-    return "0-65535" if is_all else ",".join(f"{lo}-{hi}" if lo != hi else str(lo) for lo, hi in ranges)
+    return format_ranges(ranges)
 
 
-def op_create_node(state, name, assigned_ports, auto_forward=True):
+def op_create_node(state, name, assigned_ports, auto_forward=True, owner=None):
     clean_name = (name or "Node").strip()[:48]
     slug = re.sub(r"[^a-z0-9]+", "-", clean_name.lower()).strip("-") or "node"
-    node_id = f"{slug}-{secrets.token_hex(2)}"
+    node_id = f"{slug}-{secrets.token_hex(8)}"
 
     if state["gateway"]["mode"] == "dedicated" and state["nodes"]:
         raise ValueError("Switch to Shared IPv4 and limit the primary assignment before adding nodes.")
 
-    norm_spec = checked_assignment(state, node_id, assigned_ports)
+    norm_spec = checked_assignment(state, node_id, assigned_ports, owner)
     node = {
+        "reseller_id": owner,
         "id": node_id,
         "name": clean_name,
         "token": secrets.token_hex(16),
@@ -2105,8 +2412,8 @@ def op_create_node(state, name, assigned_ports, auto_forward=True):
 def op_assign_node_ports(state, node_id, assigned_ports):
     if node_id not in state["nodes"]:
         raise ValueError(f"Node '{node_id}' not found.")
-    norm_spec = checked_assignment(state, node_id, assigned_ports)
     node = state["nodes"][node_id]
+    norm_spec = checked_assignment(state, node_id, assigned_ports, node.get("reseller_id"))
     node["assigned_ports"] = norm_spec
     allowed, _, _ = parse_port_ranges(norm_spec)
     node["test_pages"] = [p for p in node.get("test_pages", []) if port_in_ranges(int(p), allowed)]
@@ -2320,10 +2627,16 @@ class DashboardHandler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length") or 0)
         if length <= 0:
             return {}
-        raw = self.rfile.read(min(length, 1024 * 512))
+        if length > 512 * 1024:
+            raise ValueError("Request too large")
+        raw = self.rfile.read(length)
         return json.loads(raw.decode("utf-8"))
 
     def _get_session(self):
+        authorization = self.headers.get("Authorization")
+        if authorization is not None:
+            scheme, _, key = authorization.partition(" ")
+            return access_session(load_state(), key.strip()) if scheme.lower() == "bearer" else None
         # Allow local CLI internal key bypass from 127.0.0.1
         ikey = self.headers.get("X-Vampire-Internal")
         if ikey and self.client_address[0] in ("127.0.0.1", "::1"):
@@ -2332,11 +2645,13 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
         # Allow Node CLI authentication via X-Vampire-Token header
         ntok = self.headers.get("X-Vampire-Token")
-        if ntok:
+        if ntok is not None:
             st = load_state()
             node = find_node_by_token(st, ntok.strip())
             if node:
                 return {"role": "node", "node_id": node["id"]}
+
+            return None
 
         cookie_hdr = self.headers.get("Cookie")
         if not cookie_hdr:
@@ -2365,11 +2680,13 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if path == "/api/health":
             return self._send_json({"ok": True, "service": "vampire-dashboard", "port": 7500})
 
-        if path == "/api/overview":
+        if path in ("/api/overview", "/api/nodes", "/api/rules", "/api/resellers", "/api/keys"):
             sess = self._get_session()
             if not sess:
                 return self._send_json({"error": "Authentication required"}, 401)
             state = load_state()
+            if not session_valid(state, sess):
+                return self._send_json({"error":"Access revoked"}, 401)
             gw = state["gateway"]
             role = sess["role"]
             scoped_node = sess.get("node_id")
@@ -2380,28 +2697,31 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 all_proxies = list(PROXY_TRAFFIC.values())
                 nt_copy = dict(NODE_TRAFFIC)
 
-            if role == "admin":
-                nodes_out = state["nodes"]
-                rules_out = state["rules"]
-                proxies_out = sorted(all_proxies, key=lambda x: (x["port"], x["proto"]))
-            else:
-                n_obj = state["nodes"].get(scoped_node)
-                nodes_out = {scoped_node: n_obj} if n_obj else {}
-                rules_out = [r for r in state["rules"] if r.get("node_id") == scoped_node]
-                proxies_out = sorted(
-                    [p for p in all_proxies if p.get("node_id") == scoped_node],
-                    key=lambda x: (x["port"], x["proto"]),
-                )
-                nt_single = nt_copy.get(scoped_node, {"traffic_in": 0, "traffic_out": 0, "in_bps": 0, "out_bps": 0, "conns": 0, "online_proxies": 0})
-                tr_copy["total_in"] = nt_single["traffic_in"]
-                tr_copy["total_out"] = nt_single["traffic_out"]
-                tr_copy["in_bps"] = nt_single["in_bps"]
-                tr_copy["out_bps"] = nt_single["out_bps"]
-                tr_copy["active_conns"] = nt_single["conns"]
-                tr_copy["online_proxies"] = nt_single["online_proxies"]
-
+            owner = sess.get("key_id") if role == "reseller" else None
+            nodes_out = {k:n for k,n in state["nodes"].items() if role == "admin" or
+                         (owner and n.get("reseller_id") == owner) or k == scoped_node}
+            rules_out = [r for r in state["rules"] if r["node_id"] in nodes_out]
+            proxies_out = sorted((p for p in all_proxies if p.get("node_id") in nodes_out),
+                                 key=lambda p:(p["port"],p["proto"]))
+            nt_copy = {k:v for k,v in nt_copy.items() if k in nodes_out}
+            if role != "admin":
+                tr_copy = {"frps_online":tr_copy.get("frps_online"), "history":[]}
+                for field,source in (("total_in","traffic_in"),("total_out","traffic_out"),
+                                     ("in_bps","in_bps"),("out_bps","out_bps"),
+                                     ("active_conns","conns"),("online_proxies","online_proxies")):
+                    tr_copy[field] = sum(n.get(source,0) for n in nt_copy.values())
+            pools = {k:public_record(v) for k,v in state["resellers"].items() if role == "admin" or k == owner}
+            keys = [public_record(v) for v in state["api_keys"].values()] if role == "admin" else []
+            if path != "/api/overview":
+                if path in ("/api/resellers","/api/keys") and role != "admin":
+                    return self._send_json({"error":"Admin only"},403)
+                field = path.rsplit("/",1)[1]
+                return self._send_json({field:{"nodes":nodes_out,"rules":rules_out,"resellers":pools,"keys":keys}[field]})
             return self._send_json({
                 "role": role,
+                "reseller_id":owner,
+                "resellers":pools,
+                "api_keys":keys,
                 "gateway": {
                     "public_ip": gw.get("public_ip"),
                     "mode": gw.get("mode", "dedicated"),
@@ -2415,7 +2735,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 "nodes": nodes_out,
                 "rules": rules_out,
                 "proxies": proxies_out,
-                "node_traffic": nt_copy if role == "admin" else {scoped_node: nt_copy.get(scoped_node, {})},
+                "node_traffic": nt_copy,
                 "traffic": tr_copy,
             })
 
@@ -2428,6 +2748,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
         try:
             body = self._read_json()
+            if not isinstance(body, dict):
+                raise ValueError("Expected an object")
         except Exception:
             return self._send_json({"error": "Invalid JSON body"}, 400)
 
@@ -2446,7 +2768,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 metas = content.get("metas") or {}
                 ntoken = metas.get("node_token") or ""
                 node = find_node_by_token(state, ntoken)
-                if not node:
+                if not node or (node.get("reseller_id") and content.get("user") != node["id"]):
                     return self._send_json({"reject": True, "reject_reason": "Invalid or revoked Vampire Node Token"})
                 return self._send_json({"reject": False, "unchange": True})
 
@@ -2458,6 +2780,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 if not node:
                     return self._send_json({"reject": True, "reject_reason": "Unauthorized node"})
 
+                if node.get("reseller_id") and (user_info.get("user") != node["id"] or
+                        content.get("proxy_type") not in ("tcp","udp") or
+                        not str(content.get("proxy_name","")).startswith(node["id"]+".")):
+                    return self._send_json({"reject":True,"reject_reason":"Invalid node identity or protocol"})
                 rport = int(content.get("remote_port") or 0)
                 if rport in RESERVED_PORTS:
                     return self._send_json({
@@ -2481,7 +2807,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 state = load_state()
                 node = find_node_by_token(state, token)
                 if not node:
-                    return self._send_json({"error": "Invalid or revoked Node Token"}, 403)
+                    return self._send_json({"error": "Invalid or revoked Node Token", "revoked":True}, 403)
 
                 node["last_seen"] = time.time()
                 node["client_ip"] = self.client_address[0]
@@ -2520,6 +2846,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if path == "/api/login":
             state = load_state()
             gw = state["gateway"]
+            if any(k in body and not isinstance(body[k],str) for k in ("username","password","token")):
+                return self._send_json({"error":"Invalid credentials"},400)
             lmode = body.get("mode", "admin")
             if lmode == "admin":
                 u = (body.get("username") or "").strip()
@@ -2532,6 +2860,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 return self._send_json({"error": "Invalid Dashboard username or password"}, 401)
             else:
                 ntok = (body.get("token") or "").strip()
+                account = access_session(state, ntok)
+                if account and account["role"] == "reseller" and session_valid(state, account):
+                    sid = secrets.token_hex(24)
+                    SESSIONS[sid] = dict(account, exp=time.time()+86400)
+                    cookie = f"vampire_sid={sid}; Path=/; HttpOnly; SameSite=Lax; Max-Age=86400"
+                    return self._send_json({"ok":True,"role":"reseller"},200,set_cookie=cookie)
                 node = find_node_by_token(state, ntok)
                 if node:
                     sid = secrets.token_hex(24)
@@ -2541,6 +2875,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 return self._send_json({"error": "Invalid Node Token"}, 401)
 
         if path == "/api/logout":
+            cookies = http.cookies.SimpleCookie(self.headers.get("Cookie",""))
+            if "vampire_sid" in cookies:
+                SESSIONS.pop(cookies["vampire_sid"].value, None)
             cookie = "vampire_sid=; Path=/; HttpOnly; Max-Age=0"
             return self._send_json({"ok": True}, 200, set_cookie=cookie)
 
@@ -2558,6 +2895,29 @@ class DashboardHandler(BaseHTTPRequestHandler):
             with STATE_LOCK:
                 state = load_state()
 
+                if not session_valid(state, sess):
+                    return self._send_json({"error":"Access revoked"},401)
+                for field in ("node_id","reseller_id","id","name","local_ip","proto","mode","assigned_ports"):
+                    if body.get(field) is not None and not isinstance(body[field],str):
+                        raise ValueError(f"{field} must be a string.")
+                if len(body.get("assigned_ports") or "") > 4096:
+                    raise ValueError("Port assignments must be at most 4096 characters.")
+                if "auto_forward" in body and type(body["auto_forward"]) is not bool:
+                    raise ValueError("auto_forward must be a boolean.")
+                owner = sess.get("key_id") if role == "reseller" else None
+                if owner:
+                    if body.get("reseller_id") not in (None, owner):
+                        return self._send_json({"error":"Forbidden"},403)
+                    if path != "/api/nodes":
+                        scoped_node = body.get("node_id")
+                        if path in ("/api/rules/toggle","/api/rules/delete") and body.get("id"):
+                            scoped_node = next((r["node_id"] for r in state["rules"] if r["id"] == body["id"]), None)
+                        if state["nodes"].get(scoped_node,{}).get("reseller_id") != owner:
+                            return self._send_json({"error":"Select one of your VPS nodes."},403)
+                if (role == "admin" and sess.get("key_id") and not body.get("node_id") and
+                        path in ("/api/rules","/api/ssh","/api/test-pages/add","/api/test-pages/remove","/api/ports/check","/api/rules/delete")
+                        and not (path == "/api/rules/delete" and body.get("id"))):
+                    raise ValueError("Specify node_id for this action.")
                 if path == "/api/ssh":
                     nid = body.get("node_id") if role == "admin" else scoped_node
                     rule = op_ssh(state, nid, body.get("public"), body.get("local"), body.get("local_ip"))
@@ -2651,25 +3011,28 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     results = check_ports_live(state_snap, target_node, body.get("ports", ""))
                     return self._send_json({"ok": True, "results": results})
 
-                # Admin-only endpoints below
-                if role != "admin":
-                    return self._send_json({"error": "Hosting Admin privileges required"}, 403)
-
-                if path == "/api/gateway/mode":
-                    new_mode = body.get("mode")
-                    set_mode(state, new_mode)
-                    save_state(state)
-                    return self._send_json({"ok": True, "mode": new_mode})
-
+                if role not in ("admin","reseller"):
+                    return self._send_json({"error":"Hosting privileges required"},403)
                 if path == "/api/nodes":
+                    owner = owner or body.get("reseller_id") or None
+                    if owner and owner not in state["resellers"]:
+                        raise ValueError("Unknown reseller.")
+                    if "port_count" in body:
+                        if body.get("assigned_ports"):
+                            raise ValueError("Supply assigned_ports or port_count, not both.")
+                        body["assigned_ports"] = allocate_block(state, owner, body["port_count"])
                     node = op_create_node(
                         state,
+                        owner=owner,
                         name=body.get("name"),
                         assigned_ports=body.get("assigned_ports"),
                         auto_forward=body.get("auto_forward", True),
                     )
                     save_state(state)
-                    return self._send_json({"ok": True, "node": node})
+                    gw = state["gateway"]
+                    install = (f"curl -fsSL {gw['install_url']} | sudo bash -s -- node "
+                               f"--server {gw['public_ip']} --token {node['token']}")
+                    return self._send_json({"ok": True, "node": node, "public_ip":gw["public_ip"], "install_command":install})
 
                 if path == "/api/nodes/assign":
                     nid = body.get("node_id")
@@ -2681,7 +3044,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     nid = body.get("node_id")
                     if nid not in state["nodes"]:
                         return self._send_json({"error": "Node not found"}, 404)
-                    state["nodes"][nid]["auto_forward"] = bool(body.get("auto_forward"))
+                    if "auto_forward" not in body:
+                        raise ValueError("Specify auto_forward.")
+                    state["nodes"][nid]["auto_forward"] = body["auto_forward"]
                     save_state(state)
                     return self._send_json({"ok": True})
 
@@ -2696,6 +3061,33 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     save_state(state)
                     return self._send_json({"ok": True})
 
+                if role != "admin":
+                    return self._send_json({"error":"Admin only"},403)
+                if path in ("/api/resellers","/api/resellers/assign","/api/resellers/rotate","/api/resellers/delete"):
+                    action = "create" if path == "/api/resellers" else path.rsplit("/",1)[1]
+                    result = reseller_operation(state, action, body)
+                    save_state(state)
+                    return self._send_json(result)
+                if sess.get("key_id"):
+                    return self._send_json({"error":"Use an admin login to manage keys or gateway settings."},403)
+                if path == "/api/keys":
+                    name = (body.get("name") or "").strip()[:48]
+                    if not name:
+                        raise ValueError("Give this key a name.")
+                    item = {"id":"ak_"+secrets.token_hex(10),"name":name}
+                    key = issue_key(item)
+                    state["api_keys"][item["id"]] = item
+                    save_state(state)
+                    return self._send_json({"ok":True, "key":public_record(item), "api_key":key})
+                if path == "/api/keys/delete":
+                    if not state["api_keys"].pop(body.get("id"),None):
+                        raise ValueError("No such key.")
+                    save_state(state)
+                    return self._send_json({"ok":True})
+                if path == "/api/gateway/mode":
+                    set_mode(state,body.get("mode"))
+                    save_state(state)
+                    return self._send_json({"ok":True,"mode":body["mode"]})
                 if path == "/api/gateway/credentials":
                     new_u = (body.get("username") or "").strip()
                     new_p = body.get("password") or ""
@@ -2708,7 +3100,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     save_state(state)
                     return self._send_json({"ok": True})
 
-        except ValueError as ve:
+        except (ValueError, TypeError) as ve:
             return self._send_json({"error": str(ve)}, 400)
 
         return self._send_json({"error": "Unknown endpoint"}, 404)
@@ -2737,7 +3129,7 @@ def run_cli(args):
     if cmd == "init-gateway":
         # init-gateway <public_ip> <mode> <admin_user> <admin_pass> [first_shared_ports]
         pub_ip = args[1]
-        mode = args[2] if args[2] in ("dedicated", "shared") else "dedicated"
+        mode = args[2]
         admin_user = args[3] or "admin"
         admin_pass = args[4] or "vampire123"
         first_ports = args[5] if len(args) > 5 else ""
@@ -2844,6 +3236,11 @@ def run_cli(args):
         print(f"[OK] Node '{nid}' assigned ports updated to: {norm}")
         return 0
 
+    if cmd == "api-key":
+        result = internal_api_call("POST","/api/keys",{"name":args[1] if len(args)>1 else "Hosting panel"})
+        print("Admin provisioning key (shown once):",result["api_key"])
+        return 0
+
     if cmd == "set-mode":
         mode = args[1].lower()
         try:
@@ -2868,6 +3265,8 @@ def run_cli(args):
             return 1
         except Exception:
             state = load_state()
+            if nid == "primary":
+                raise ValueError("Primary node cannot be deleted.")
             state["nodes"].pop(nid, None)
             state["rules"] = [r for r in state["rules"] if r.get("node_id") != nid]
             save_state(state)
@@ -2924,7 +3323,7 @@ if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1] == "cli":
         try:
             sys.exit(run_cli(sys.argv[2:]))
-        except ValueError as err:
+        except (ValueError, urllib.error.URLError) as err:
             sys.exit(str(err))
     run_server()
 VAMPIRE_DASH_PY_EOF
@@ -3207,8 +3606,26 @@ def sync_once(apply_reload=True, start_listeners=False):
         headers={"Content-Type": "application/json"},
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=5.0) as resp:
-        data = json.loads(resp.read().decode("utf-8"))
+    try:
+        with urllib.request.urlopen(req, timeout=5.0) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as err:
+        if start_listeners and err.code == 403 and json.loads(err.read()).get("revoked") is True:
+            # Only an explicit token revocation withdraws an existing config.
+            # Transient HTTP failures must leave healthy tunnels alone.
+            sync_test_pages([],gw_ip,"")
+            if os.path.exists(FRPC_TOML):
+                path = Path(FRPC_TOML)
+                current = path.read_text(encoding="utf-8")
+                base, sep, _ = current.partition("[[proxies]]")
+                if sep:
+                    tmp = path.with_suffix(".revoked")
+                    tmp.write_text(base,encoding="utf-8")
+                    tmp.chmod(0o600)
+                    os.replace(tmp,path)
+                    if apply_reload:
+                        subprocess.run(["systemctl","restart","vampire-node"],timeout=15,check=True)
+        raise
 
     if start_listeners:
         sync_test_pages(data.get("test_pages") or [], gw_ip, data.get("node_name") or "Node")
@@ -3858,17 +4275,21 @@ setup_gateway() {
   echo -e "${CYAN}${BOLD}--- Step 2: Select Gateway IPv4 Routing Mode ---${NC}"
   echo -e "  ${BOLD}[1] Dedicated IPv4${NC} — 1 Node gets full IPv4 & 0-Max (0-65535) TCP/UDP port forwarding"
   echo -e "  ${BOLD}[2] Shared IPv4${NC}    — Share this IPv4 across multiple Nodes; Admin assigns ports via terminal/dashboard"
+  echo -e "  ${BOLD}[3] Hosting Shared Reseller${NC} — Delegate port pools to hosting providers for their VPSs"
   if [ -z "$ipv4_mode" ]; then
     local mode_choice=""
-    tty_read "  Select Mode [1 = Dedicated IPv4, 2 = Shared IPv4 | default: 1]: " mode_choice
-    if [ "$mode_choice" = "2" ] || [ "${mode_choice,,}" = "shared" ]; then
+    tty_read "  Select Mode [1 = Dedicated IPv4, 2 = Shared IPv4, 3 = Hosting Shared Reseller | default: 1]: " mode_choice
+    if [[ "$mode_choice" == 3 || "${mode_choice,,}" == reseller ]]; then
+      ipv4_mode="reseller"
+    elif [ "$mode_choice" = "2" ] || [ "${mode_choice,,}" = "shared" ]; then
       ipv4_mode="shared"
     else
       ipv4_mode="dedicated"
     fi
   fi
 
-  if [ "$ipv4_mode" = "shared" ] && [ -z "$shared_ports" ]; then
+  if [[ "$ipv4_mode" == "3" ]]; then ipv4_mode=reseller; fi
+  if [[ "$ipv4_mode" == "shared" || "$ipv4_mode" == "reseller" ]] && [ -z "$shared_ports" ]; then
     tty_read "  Initial ports to assign to Primary Node [default: 8080,25565,30000-30050]: " shared_ports
     shared_ports="${shared_ports:-8080,25565,30000-30050}"
   fi
@@ -4027,6 +4448,10 @@ gateway_admin_cli() {
         python3 "$VAMPIRE_DIR/dashboard/vampire_dashboard.py" cli delete-node "${1:-}"
         return $?
         ;;
+      api-key)
+        python3 "$VAMPIRE_DIR/dashboard/vampire_dashboard.py" cli api-key "${1:-Hosting panel}"
+        return $?
+        ;;
       mode)
         python3 "$VAMPIRE_DIR/dashboard/vampire_dashboard.py" cli set-mode "${1:-dedicated}"
         return $?
@@ -4050,7 +4475,7 @@ gateway_admin_cli() {
     echo -e "  ${BOLD}[3]${NC} Assign / Update Allowed Ports for an Existing Node"
     echo -e "  ${BOLD}[4]${NC} Add TCP/UDP Port Forward Rule (Single, Range, or 0-65535 Max)"
     echo -e "  ${BOLD}[5]${NC} Revoke / Remove a Node"
-    echo -e "  ${BOLD}[6]${NC} Switch Gateway IPv4 Mode (Dedicated IPv4 <-> Shared IPv4)"
+    echo -e "  ${BOLD}[6]${NC} Switch Gateway IPv4 Mode (Dedicated / Shared / Hosting Shared Reseller)"
     echo -e "  ${BOLD}[7]${NC} Change Vampire Dashboard (:7500) Username & Password"
     echo -e "  ${BOLD}[0]${NC} Exit Admin Terminal"
     echo ""
@@ -4093,7 +4518,7 @@ gateway_admin_cli() {
         ;;
       6)
         local mchoice=""
-        tty_read "  Enter Mode ('dedicated' or 'shared'): " mchoice
+        tty_read "  Enter mode (dedicated, shared or reseller): " mchoice
         python3 "$VAMPIRE_DIR/dashboard/vampire_dashboard.py" cli set-mode "$mchoice" || true
         tty_read "  Press Enter to continue..." _pause
         ;;
@@ -4439,7 +4864,7 @@ do_update() {
 # ==============================================================================
 # GEMINI AI ASSISTANT
 # ==============================================================================
-GEMINI_SYSTEM_PROMPT="You are Vampire AI, the official technical support bot for VampireHosting (vampirenodes.in). Vampire v3.0 features a Custom Multi-Feature Vampire Dashboard on port 7500 (custom username/password chosen on gateway install), Dedicated IPv4 vs Shared IPv4 node allocation managed via 'sudo vampire admin' or the web dashboard (:7500), TCP & UDP port forwarding including 0-Max (0-65535) all-ports with live per-port traffic & speed monitoring, and optional test pages (sudo vampire test <port> to start and sudo vampire test disable to stop). Always warn users NEVER to forward or bind apps to port 2244 (in use to run the program), port 7500 (reserved for Vampire FRP/Dashboard), or port 20000 (reserved to run the IPv4 tunnel)."
+GEMINI_SYSTEM_PROMPT="You are Vampire AI, the official technical support bot for VampireHosting (vampirenodes.in). Vampire v3.0 features a Custom Multi-Feature Vampire Dashboard on port 7500 (custom username/password chosen on gateway install), Dedicated, Shared IPv4 or Hosting Shared Reseller pools and VPS allocation managed via 'sudo vampire admin' or the web dashboard (:7500), TCP & UDP port forwarding including 0-Max (0-65535) all-ports with live per-port traffic & speed monitoring, and optional test pages (sudo vampire test <port> to start and sudo vampire test disable to stop). Always warn users NEVER to forward or bind apps to port 2244 (in use to run the program), port 7500 (reserved for Vampire FRP/Dashboard), or port 20000 (reserved to run the IPv4 tunnel)."
 
 call_gemini() {
   local api_key="$1" query="$2"
@@ -4562,7 +4987,8 @@ case "$CMD" in
     echo -e "  ${BOLD}Gateway & Node Setup:${NC}"
     echo -e "    ${CYAN}sudo vampire gateway${NC}                         Setup Gateway + Custom Dashboard (:7500) + Dedicated/Shared IPv4"
     echo -e "    ${CYAN}sudo vampire node --server IP --token TOKEN${NC}  Connect Node Server (test pages off by default)"
-    echo -e "    ${CYAN}sudo vampire admin${NC}                           Hosting Admin Terminal (Check Shared IPv4 & Assign Node Ports)"
+    echo -e "    ${CYAN}sudo vampire admin${NC}                           Hosting admin terminal · dedicated, shared or reseller mode"
+    echo -e "    ${CYAN}sudo vampire admin api-key <name>${NC}            Issue a provisioning API key"
     echo ""
     echo -e "  ${BOLD}Port Forwarding & SSH:${NC}"
     echo -e "    ${CYAN}sudo vampire add 0-65535 [tcp|udp|both]${NC}      Forward 0-Max ALL ports (excludes 2244, 7500 & 20000)"

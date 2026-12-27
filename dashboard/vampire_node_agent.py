@@ -272,8 +272,26 @@ def sync_once(apply_reload=True, start_listeners=False):
         headers={"Content-Type": "application/json"},
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=5.0) as resp:
-        data = json.loads(resp.read().decode("utf-8"))
+    try:
+        with urllib.request.urlopen(req, timeout=5.0) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as err:
+        if start_listeners and err.code == 403 and json.loads(err.read()).get("revoked") is True:
+            # Only an explicit token revocation withdraws an existing config.
+            # Transient HTTP failures must leave healthy tunnels alone.
+            sync_test_pages([],gw_ip,"")
+            if os.path.exists(FRPC_TOML):
+                path = Path(FRPC_TOML)
+                current = path.read_text(encoding="utf-8")
+                base, sep, _ = current.partition("[[proxies]]")
+                if sep:
+                    tmp = path.with_suffix(".revoked")
+                    tmp.write_text(base,encoding="utf-8")
+                    tmp.chmod(0o600)
+                    os.replace(tmp,path)
+                    if apply_reload:
+                        subprocess.run(["systemctl","restart","vampire-node"],timeout=15,check=True)
+        raise
 
     if start_listeners:
         sync_test_pages(data.get("test_pages") or [], gw_ip, data.get("node_name") or "Node")

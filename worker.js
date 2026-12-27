@@ -23,7 +23,7 @@ const TERMINAL_GUIDE = `
     * Port 7500  -- Reserved for our FRP / Custom Vampire Dashboard
     * Port 20000 -- Reserved to run the IPv4 Routing Tunnel
 
-1. STEP 1 (Gateway Server -- Prompts for Dashboard Login & Dedicated/Shared IPv4):
+1. STEP 1 (Gateway Server -- Prompts for Dashboard Login & Dedicated/Shared/Hosting Shared Reseller IPv4):
    curl -sSL https://iproute.vampirenodes.in | sudo bash -s -- gateway
 
 2. STEP 2 (Node Server -- Test pages off by default):
@@ -32,6 +32,8 @@ const TERMINAL_GUIDE = `
 3. CUSTOM VAMPIRE PORT DASHBOARD (Port 7500):
    http://<GATEWAY_IP>:7500
    -> Manage TCP/UDP ports, 0-Max (0-65535) all-ports, Shared IPv4 & Watch Live Per-Port Traffic!
+
+Option 3 Hosting Shared Reseller: in Nodes & IPv4 create a reseller pool from unused ports, then use Add a VPS inside the selected pool. The public IP stays the same. Use Settings for admin provisioning API keys. Keep credentials private. API guide: https://github.com/VampireHQ/vampire-ip-routing/blob/main/API.md
 
 4. GATEWAY HOSTING ADMIN TERMINAL (Dedicated / Shared IPv4 Port Allocation):
    sudo vampire admin

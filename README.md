@@ -1,6 +1,6 @@
 # 🦇 Vampire — 1-Command IP Routing & Custom Port Management Dashboard
 
-> **1-Command 24/7 IP Routing, Custom Multi-Feature Vampire Dashboard (`:7500`), Dedicated & Shared IPv4 Management, `0–Max` (`0–65535`) TCP/UDP Port Forwarding, Live Per-Port Traffic Monitor, and Disconnect Protection.**
+> **1-Command 24/7 IP Routing, Custom Multi-Feature Vampire Dashboard (`:7500`), Dedicated, Shared and Hosting Shared Reseller IPv4 Management, `0–Max` (`0–65535`) TCP/UDP Port Forwarding, Live Per-Port Traffic Monitor, and Disconnect Protection.**
 
 Route and port forward traffic across your servers with persistent high-performance TCP/UDP tunnels, zero-downtime hot reloads, and full visual + terminal port control.
 
@@ -56,6 +56,7 @@ curl -sSL https://iproute.vampirenodes.in | sudo bash -s -- gateway
 2. **IPv4 Routing Mode Choice:**
    - **`[1] Dedicated IPv4`** — 1 Node receives full access to the Gateway IPv4, including **`0–Max` (`0–65535`)** TCP & UDP port forwarding.
    - **`[2] Shared IPv4`** — Multiple Nodes share the same Gateway IPv4. The Hosting Admin can check usage and assign specific ports or port ranges to each Node via `sudo vampire admin` or the Web Dashboard (`:7500`).
+   - **`[3] Hosting Shared Reseller`** — Reserve a pool for each provider and let them create VPS allocations. [Setup and API guide](API.md)
 3. **Outputs the ready-to-run 1-line command** for your Node server.
 
 ---
@@ -75,6 +76,8 @@ curl -sSL https://iproute.vampirenodes.in | sudo bash -s -- node --server <GATEW
 ---
 
 ## 🖥️ Custom Vampire Dashboard (`Port 7500`)
+
+**Option 3 · Hosting Shared Reseller** lets each hosting provider split an assigned pool of ports among customer VPSs on your gateway IPv4. Select **Nodes & IPv4 → Hosting Shared Reseller → New reseller**. Use **Settings → Provisioning API keys** for hosting panel automation. [Read the setup and API guide](API.md) before distributing credentials.
 
 Open `http://<GATEWAY_IP>:7500` and sign in with the **Username & Password** you chose during Gateway installation (or sign in with a **Node Token** for node-scoped access on Shared IPv4):
 
@@ -99,7 +102,7 @@ sudo vampire admin
 - Check all connected & waiting Nodes, IPv4 sharing mode, assigned port ranges, and live traffic per Node.
 - Create new Shared IPv4 Nodes & assign custom TCP/UDP ports or ranges (automatically prevents port conflicts between nodes and blocks `2244`, `7500` & `20000`).
 - Update port allocations for any existing Node in real time.
-- Switch Gateway between **Dedicated IPv4** and **Shared IPv4**.
+- Switch between **Dedicated IPv4**, **Shared IPv4** and **Hosting Shared Reseller**.
 - Update Vampire Dashboard (`:7500`) Username & Password.
 
 *(Direct CLI subcommands also supported: `sudo vampire admin status`, `sudo vampire admin create <name> <ports>`, `sudo vampire admin assign <node_id> <ports>`, `sudo vampire admin mode <dedicated|shared>`.)*
@@ -148,7 +151,7 @@ If the active TCP 22 rule targets 127.0.0.1:22 and SSH only answers on [::1]:22,
 
 ## Custom ranges and SSH
 
-For a new installation, use this copy of `vampire.sh` on the gateway and the node. The hosted installer will only contain these changes once published.
+For a new installation, use this copy of `vampire.sh` on the gateway and the node. Use the same release on both machines.
 
 On an existing installation, back up /etc/vampire first. The CLI update alone does not replace the dashboard service file. For a dashboard-only upgrade, use the two gateway commands below and refresh the browser. Run the following from the extracted project directory on each applicable Linux server. This preserves the existing state and credentials.
 
